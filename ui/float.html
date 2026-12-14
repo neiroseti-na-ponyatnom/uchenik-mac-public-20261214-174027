@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>Ученик · Учимся вместе</title>
+  <link rel="stylesheet" href="style.css">
+  <style>
+    html, body { height: auto; min-height: 0; overflow: hidden; background: transparent; }
+    body { margin: 0; padding: 0; display: block; }
+    #panel {
+      width: 320px;
+      box-sizing: border-box;
+      background: var(--surface, #fff);
+      color: var(--text, #243c32);
+      border: 1px solid var(--border, #d8ddd5);
+      border-radius: 20px;
+      padding: 12px 14px 10px;
+      box-shadow: 0 10px 28px #243c3224;
+    }
+    #panel header { border: 0; background: transparent; height: auto; padding: 0; }
+    #panel .logo { width: 36px; height: 36px; border-radius: 12px; }
+    #panel .who small { color: #3d6b56; font-size: 13px; }
+    body.dark #panel .who small { color: var(--accent); }
+    #panel .icon-btn {
+      width: 32px; min-height: 32px; padding: 0; border: 0; background: transparent;
+      color: var(--muted); font-size: 18px;
+    }
+    #streams { gap: 14px; margin: 10px 0 8px; color: #3d6b56; }
+    body.dark #streams { color: var(--accent); }
+    #streams span { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; opacity: .45; }
+    #streams span.on { opacity: 1; font-weight: 650; }
+    #feed {
+      min-height: 72px; max-height: 120px; overflow: auto;
+      background: #e7f0df; color: #243c32; border-radius: 12px; padding: 10px 12px;
+      border-left: 0;
+    }
+    body.dark #feed { background: var(--soft); color: var(--text); }
+    #feed p { margin: 0 0 6px; font-size: 14px; }
+    #say { margin: 10px 0; padding: 4px 4px 4px 12px; border-radius: 14px; }
+    #say .field { border: 0; padding: 8px 0; background: transparent; }
+    #mic, #send { min-height: 36px; }
+    #send { width: 36px; min-width: 36px; padding: 0; border-radius: 999px; }
+    #actions, #session {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin: 8px 0 0;
+    }
+    #actions .btn, #session .btn {
+      width: 100%;
+      min-width: 0;
+      margin: 0;
+      font-size: 13px;
+      padding: 8px 6px;
+      white-space: nowrap;
+    }
+    #status { margin: 6px 0 0; font-size: 13px; }
+    #status:empty { display: none; }
+    body.compact #feed, body.compact #say, body.compact #actions, body.compact #status { display: none; }
+    body.compact #panel { padding-bottom: 8px; }
+  </style>
+</head>
+<body class="light">
+  <div id="panel">
+    <header class="row between" data-tauri-drag-region>
+      <div class="row who" data-tauri-drag-region>
+        <span class="logo" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m2 9 10-5 10 5-10 5-10-5Z"/><path d="M6 11v5c3 3 9 3 12 0v-5M22 9v6"/></svg>
+        </span>
+        <div data-tauri-drag-region><b>Ученик</b><br><small>Учимся вместе</small></div>
+      </div>
+      <div class="row">
+        <button class="btn icon-btn" type="button" id="compact" aria-label="Свернуть">−</button>
+        <button class="btn icon-btn" type="button" id="expand" aria-label="Развернуть">□</button>
+      </div>
+    </header>
+    <div class="row" id="streams">
+      <span id="hear">Слышу</span>
+      <span id="see">Вижу</span>
+      <span id="keep">Запоминаю</span>
+    </div>
+    <div id="rest">
+      <div id="feed" class="note" role="log" aria-live="polite"></div>
+      <form class="composer" id="say">
+        <input class="field" id="text" placeholder="Написать Ученику…" aria-label="Написать Ученику">
+        <button class="btn icon-btn" type="button" id="mic" aria-label="Микрофон">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M6 11a6 6 0 0 0 12 0M12 17v4"/></svg>
+          <span class="visually-hidden">Микрофон</span>
+        </button>
+        <button class="btn primary" type="submit" id="send" aria-label="Отправить">↑</button>
+      </form>
+      <div id="actions">
+        <button class="btn" type="button" id="save">Сохранить мысль</button>
+        <button class="btn" type="button" id="quiet">Тихий режим</button>
+      </div>
+      <div id="session">
+        <button class="btn" type="button" id="pause">Пауза</button>
+        <button class="btn" type="button" id="stop" aria-label="Завершить">Стоп</button>
+      </div>
+      <p id="status" class="muted" role="status"></p>
+    </div>
+  </div>
+  <script>
+    const feed = document.getElementById("feed");
+    const status = document.getElementById("status");
+    let quiet = false;
+    try {
+      const theme = new URLSearchParams(location.search).get("theme") || localStorage.getItem("uchenik-theme");
+      if (theme === "dark") document.body.className = "dark";
+    } catch (error) {}
+    function line(text) {
+      const row = document.createElement("p");
+      row.textContent = text;
+      feed.appendChild(row);
+      while (feed.children.length > 4) feed.removeChild(feed.firstChild);
+      feed.scrollTop = feed.scrollHeight;
+    }
+    async function authHeaders(extra) {
+      if (!window.__UCHENIK_TOKEN__ && window.__TAURI__ && window.__TAURI__.core) {
+        try { window.__UCHENIK_TOKEN__ = await window.__TAURI__.core.invoke("session_token"); } catch (error) {}
+      }
+      const headers = Object.assign({ "Content-Type": "application/json" }, extra || {});
+      if (window.__UCHENIK_TOKEN__) headers.Authorization = "Bearer " + window.__UCHENIK_TOKEN__;
+      return headers;
+    }
+    function fail(error) {
+      status.textContent = error && error.message ? error.message : "Не вышло. Можно повторить.";
+    }
+    async function post(path, body) {
+      let response;
+      try {
+        response = await fetch(path, {
+          method: "POST",
+          headers: await authHeaders(),
+          body: JSON.stringify(body || {}),
+        });
+      } catch (error) {
+        throw new Error("Нет связи с Учеником на этом компьютере.");
+      }
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        const detail = typeof data.error === "string" ? data.error : (data.error && data.error.detail) || "Не вышло.";
+        throw new Error(detail);
+      }
+      return data;
+    }
+    function mark(id, on) {
+      document.getElementById(id).classList.toggle("on", Boolean(on));
+    }
+    async function tick() {
+      try {
+        const data = await fetch("/v1/webinar", { headers: await authHeaders() }).then((response) => response.json());
+        mark("hear", data.hear);
+        mark("see", data.see);
+        mark("keep", data.remember);
+      } catch (error) {}
+    }
+    setInterval(tick, 1500);
+    tick();
+    if (!feed.children.length) line("Напиши, что сохранить. Запись занятия включается отдельно.");
+    document.getElementById("say").onsubmit = async (event) => {
+      event.preventDefault();
+      const input = document.getElementById("text");
+      const message = input.value.trim();
+      if (!message) return;
+      input.value = "";
+      line(message);
+      try {
+        const lesson = await fetch("/v1/webinar", { headers: await authHeaders() }).then(response => response.json());
+        const data = await post("/v1/dialogue", { message: message, context_id: lesson.context_id || "default" });
+        line(data.summary || data.answer || "Принял.");
+      } catch (error) {
+        fail(error);
+      }
+    };
+    document.getElementById("mic").onclick = async () => {
+      try {
+        const data = await post("/v1/voice", { listening: true, mic_enabled: true });
+        status.textContent = data.note || "Микрофон включён. Говори в это окно. Если микрофон конференции открыт, отвечу текстом.";
+      } catch (error) {
+        fail(error);
+      }
+    };
+    document.getElementById("save").onclick = async () => {
+      const typed = document.getElementById("text").value.trim();
+      const last = feed.lastElementChild ? feed.lastElementChild.textContent.trim() : "";
+      const text = typed || last;
+      try {
+        const lesson = await fetch("/v1/webinar", { headers: await authHeaders() }).then(response => response.json());
+        const data = await post("/v1/knowledge/save", { message: "вот это сохрани", selection: typed, context_id: lesson.context_id || "default" });
+        status.textContent = data.summary || "Мысль сохранена.";
+        if (typed) document.getElementById("text").value = "";
+      } catch (error) {
+        fail(error);
+      }
+    };
+    document.getElementById("quiet").onclick = async () => {
+      quiet = !quiet;
+      try {
+        await post("/v1/voice", { quiet: quiet });
+        status.textContent = quiet ? "Тихий режим. Слушать урок это не мешает." : "Снова могу говорить вслух.";
+        document.getElementById("quiet").setAttribute("aria-pressed", quiet ? "true" : "false");
+      } catch (error) {
+        quiet = !quiet;
+        fail(error);
+      }
+    };
+    document.getElementById("pause").onclick = async () => {
+      try {
+        const data = await post("/v1/webinar", { pause: true });
+        status.textContent = data.summary || "Пауза запрошена; дождись подтверждения остановки потоков.";
+        await tick();
+      } catch (error) {
+        fail(error);
+      }
+    };
+    function showWebinarNextStep(data) {
+      for (const item of (data.next_step || {}).competencies || []) {
+        if (item.status !== "practice_ready" || !item.public_id) continue;
+        const row = document.createElement("p");
+        const label = document.createElement("span");
+        label.textContent = `Метод «${item.title}» готов к практике `;
+        const button = document.createElement("button");
+        button.className = "btn";
+        button.type = "button";
+        button.textContent = "Применить";
+        button.onclick = () => {
+          location.assign("/?page=skills&practice_skill=" + encodeURIComponent(item.public_id));
+        };
+        row.append(label, button);
+        status.appendChild(row);
+      }
+    }
+    document.getElementById("stop").onclick = async () => {
+      try {
+        const stopped = await post("/v1/capture", { stop: true });
+        if (stopped.status !== "completed" || stopped.running !== false) {
+          status.textContent = stopped.summary || "Запись ещё останавливается.";
+          await tick();
+          return;
+        }
+        const data = await post("/v1/webinar", { text: "" });
+        status.textContent = data.summary || "Запись кадров и звука остановлена.";
+        if (data.saved) showWebinarNextStep(data);
+        await tick();
+      } catch (error) {
+        fail(error);
+      }
+    };
+    async function windowCall(name) {
+      const tauri = window.__TAURI__;
+      if (tauri && tauri.core) await tauri.core.invoke(name);
+    }
+    document.getElementById("compact").onclick = () => {
+      document.body.classList.add("compact");
+      windowCall("float_compact");
+    };
+    document.getElementById("expand").onclick = () => {
+      document.body.classList.remove("compact");
+      windowCall("float_restore");
+    };
+    if (new URLSearchParams(location.search).get("probe") === "layout") {
+      const panel = document.getElementById("panel");
+      const stop = document.getElementById("stop").getBoundingClientRect();
+      const node = document.createElement("pre");
+      node.id = "layout-probe";
+      node.hidden = true;
+      const save = document.getElementById("save").getBoundingClientRect();
+      const quiet = document.getElementById("quiet").getBoundingClientRect();
+      const pause = document.getElementById("pause").getBoundingClientRect();
+      node.textContent = JSON.stringify({
+        overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
+        width: Math.round(panel.getBoundingClientRect().width),
+        stopVisible: stop.height > 0 && stop.bottom <= window.innerHeight + 1,
+        title: document.title,
+        sameRow: Math.abs(save.top - quiet.top) < 2 && Math.abs(pause.top - stop.top) < 2,
+        pauseBelow: pause.top >= save.bottom - 2,
+        equal: Math.abs(save.width - quiet.width) < 3 && Math.abs(pause.width - stop.width) < 3,
+      });
+      document.body.appendChild(node);
+    }
+  </script>
+</body>
+</html>

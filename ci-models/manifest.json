@@ -1,0 +1,77 @@
+[
+  {
+    "destination": "models/gigaam-official-verified/model.int8.onnx",
+    "sha256": "0f61ec8ca69517cb68e24531c5000053b80ab84cf7071cc294571edfae493462",
+    "parts": [
+      "00-00.part",
+      "00-01.part",
+      "00-02.part",
+      "00-03.part",
+      "00-04.part",
+      "00-05.part"
+    ]
+  },
+  {
+    "destination": "models/gigaam-v4-ctc-e2e/tokens.txt",
+    "sha256": "c6a37fab667d53c37e66835c90083808daa116c3993c5e93ce518b5a3896de6e",
+    "parts": [
+      "01-00.part"
+    ]
+  },
+  {
+    "destination": "models/silero/silero_vad.onnx",
+    "sha256": "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6",
+    "parts": [
+      "02-00.part"
+    ]
+  },
+  {
+    "destination": "models/sherpa-onnx-streaming-zipformer-small-ru-vosk-int8-2025-08-16/bpe.model",
+    "sha256": "c7a756aeb3550417d6b2ed3efde9a7aa3eea54787d4eac011e9cce6090c9c64a",
+    "parts": [
+      "03-00.part"
+    ]
+  },
+  {
+    "destination": "models/sherpa-onnx-streaming-zipformer-small-ru-vosk-int8-2025-08-16/decoder.onnx",
+    "sha256": "89b3088a9e20e1ef7f2e85ce1a3478afe6a9c4ac57369cabcc4beb8e95328ea0",
+    "parts": [
+      "04-00.part"
+    ]
+  },
+  {
+    "destination": "models/sherpa-onnx-streaming-zipformer-small-ru-vosk-int8-2025-08-16/encoder.int8.onnx",
+    "sha256": "e0db705e94ec35d803b1df4f40cda23d064e1142977c80ab288430b109777a9d",
+    "parts": [
+      "05-00.part"
+    ]
+  },
+  {
+    "destination": "models/sherpa-onnx-streaming-zipformer-small-ru-vosk-int8-2025-08-16/joiner.int8.onnx",
+    "sha256": "b55784b071ab7512eab4c7c44e4f5478284ef33c83562cc6a249b972515a31e5",
+    "parts": [
+      "06-00.part"
+    ]
+  },
+  {
+    "destination": "models/sherpa-onnx-streaming-zipformer-small-ru-vosk-int8-2025-08-16/NOTICE.txt",
+    "sha256": "073a12546304d7073aed8e86eaf91410c3318964e957fb186c7f341a925a7227",
+    "parts": [
+      "07-00.part"
+    ]
+  },
+  {
+    "destination": "models/sherpa-onnx-streaming-zipformer-small-ru-vosk-int8-2025-08-16/README.md",
+    "sha256": "e82a5bf74fd3cb1b3c31c096000ac5a422e40decf8f8ad9051eee87f5e6a02a5",
+    "parts": [
+      "08-00.part"
+    ]
+  },
+  {
+    "destination": "models/sherpa-onnx-streaming-zipformer-small-ru-vosk-int8-2025-08-16/tokens.txt",
+    "sha256": "93bbbc0bae6b78c0bbb743d4aa9fded3bb5ff3aac5f0200e3a769a5a05e0fdf6",
+    "parts": [
+      "09-00.part"
+    ]
+  }
+]

@@ -1,0 +1,684 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ученик</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body class="light">
+  <script>
+    try {
+      if (localStorage.getItem("uchenik-theme") === "dark") document.body.className = "dark";
+    } catch (error) {}
+  </script>
+  <header>
+    <div class="head">
+      <div class="brand"><span class="logo" aria-hidden="true">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m2 9 10-5 10 5-10 5-10-5Z"/><path d="M6 11v5c3 3 9 3 12 0v-5M22 9v6"/></svg>
+      </span>ученик.</div>
+      <p id="where" class="muted">Главная</p>
+      <div class="headright">
+        <button class="btn" type="button" id="theme">Тёмная</button>
+        <button class="btn" type="button" data-go="activity">Деятельность</button>
+      </div>
+    </div>
+    <nav aria-label="Разделы">
+      <a href="#home" data-go="home" class="active">Главная</a>
+      <a href="#learning" data-go="learning">Обучение</a>
+      <a href="#chat" data-go="chat">Общение</a>
+      <a href="#knowledge" data-go="knowledge">Знания</a>
+      <a href="#notes" data-go="notes">Заметки</a>
+      <a href="#skills" data-go="skills">Навыки</a>
+      <a href="#development" data-go="development">Развитие</a>
+      <a href="#settings" data-go="settings">Настройки</a>
+    </nav>
+  </header>
+  <main>
+    <p id="screen-error" class="warn section" role="alert" hidden></p>
+    <section id="home">
+      <div id="wizard" hidden>
+        <div class="panel dialogbox stack" id="wizard-card">
+          <div class="steps" id="wizard-steps" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span></div>
+          <small id="wizard-kicker">ШАГ 1 ИЗ 6</small>
+          <h1 id="wizard-title">Знакомство с Учеником</h1>
+          <div id="wizard-1">
+            <p class="muted">Подключим рабочий контекст без лишних настроек.</p>
+            <div class="note">Сначала проверим устройство. Доступы вводишь только в окнах этой программы.</div>
+            <div class="item">
+              <span class="icon" aria-hidden="true">◉</span>
+              <div class="grow"><h3>Устройство</h3><small>Проверка совместимости</small></div>
+              <button class="btn" type="button" id="wizard-device">Проверить</button>
+            </div>
+            <p id="wizard-device-status" role="status"></p>
+          </div>
+          <div id="wizard-2" hidden>
+            <p class="muted">Свой ключ нейросети — необязательно. Адрес поставщика и точное имя модели укажи после мастера в «Настройках». Сохранение ключа не разрешает расходы.</p>
+            <label>Ключ<br><input class="field full" id="wizard-key" type="password" autocomplete="off"></label>
+            <div class="row section">
+              <button class="btn primary" type="button" id="wizard-save-key">Сохранить ключ</button>
+            </div>
+            <p id="wizard-key-status" role="status"></p>
+            <p class="muted">Без ключа Дальше тоже можно: тогда ищу только по твоим материалам.</p>
+          </div>
+          <div id="wizard-3" hidden>
+            <p class="muted">Микрофон нужен, чтобы говорить. Кадр урока снимет сама программа, когда начнётся занятие.</p>
+            <button class="btn primary" type="button" id="wizard-mic">Разрешить микрофон</button>
+            <p id="wizard-permission-status" role="status"></p>
+          </div>
+          <div id="wizard-4" hidden>
+            <p class="muted">Как отвечать во время урока.</p>
+            <div class="row">
+              <button class="btn" type="button" id="wizard-mode-text">Только текст</button>
+              <button class="btn" type="button" id="wizard-mode-voice">Голос</button>
+              <button class="btn" type="button" id="wizard-mode-quiet">Тихий режим</button>
+            </div>
+            <p id="wizard-mode-status" role="status"></p>
+          </div>
+          <div id="wizard-5" hidden>
+            <p class="muted">Это необязательно. Можно пропустить и подключить позже в настройках.</p>
+            <button class="btn primary" type="button" id="wizard-telegram">Подключить Telegram</button>
+            <p id="wizard-telegram-status" role="status"></p>
+            <div id="wizard-apps"></div>
+            <p id="wizard-connect-status" role="status"></p>
+          </div>
+          <div id="wizard-6" hidden>
+            <p>Можно начинать. На главной три входа: совместное обучение, материалы и поручение.</p>
+          </div>
+        </div>
+      </div>
+      <div id="home-after">
+      <div class="eyebrow">ТВОЁ ОБРАЗОВАТЕЛЬНОЕ ПРОСТРАНСТВО</div>
+      <h1>Чему сегодня учимся?</h1>
+      <p class="muted">Учись новому вместе. Превращай знания в возможности.</p>
+      <div class="hero">
+        <div>
+          <h2>Начать совместное обучение</h2>
+          <p>Вебинар, онлайн-курс или открытое учебное видео.</p>
+          <button class="btn primary" type="button" id="start-together">Подключиться</button>
+        </div>
+        <svg viewBox="0 0 160 150" width="150" aria-hidden="true"><circle cx="80" cy="74" r="65" fill="#527566"/><ellipse cx="80" cy="74" rx="43" ry="63" stroke="#a4bdab" fill="none" transform="rotate(35 80 74)"/><ellipse cx="80" cy="74" rx="43" ry="63" stroke="#a4bdab" fill="none" transform="rotate(-35 80 74)"/><circle cx="80" cy="74" r="21" fill="#d1dcb3"/><circle cx="31" cy="40" r="7" fill="#e5b977"/><circle cx="123" cy="112" r="5" fill="#fff"/></svg>
+      </div>
+      <div class="grid">
+        <div class="card">
+          <span class="icon" aria-hidden="true">▤</span>
+          <h3>Передать материалы</h3>
+          <small>Документы, видео, ссылки</small>
+          <div class="section">
+            <button class="btn" type="button" id="pick-files">Выбрать</button>
+            <input id="file-input" type="file" accept=".txt,.md,.markdown,.csv,text/plain" multiple hidden>
+          </div>
+        </div>
+        <div class="card">
+          <span class="icon" aria-hidden="true">◷</span>
+          <h3>Поручить обучение</h3>
+          <small>Самостоятельная работа агента</small>
+          <div class="section">
+            <button class="btn" type="button" id="import-folder">Поручить</button>
+          </div>
+        </div>
+      </div>
+      <form class="composer" id="home-composer">
+        <input class="field grow" id="home-q" placeholder="Что уже учили?" aria-label="Поговорим?">
+        <button class="btn mic" type="button" aria-pressed="false" aria-label="Говорить">Говорить</button>
+        <button class="btn primary" type="submit" aria-label="Отправить">Спросить</button>
+      </form>
+      <div class="section">
+        <h2>Продолжить обучение</h2>
+        <div id="continue-box" class="item"><div class="grow"><h3>Пока пусто</h3><small>Сохранённый урок появится здесь.</small></div></div>
+      </div>
+      <p id="home-status" class="muted section" role="status"></p>
+      </div>
+    </section>
+
+    <section id="learning" hidden>
+      <button class="btn back" type="button" data-go="home">← Назад</button>
+      <h1>Обучение</h1>
+      <p class="muted">Вебинар, курс или открытое учебное видео. Пароль вводишь сам в своём окне.</p>
+      <div class="section">
+        <h2>Открыть курс</h2>
+        <div class="row">
+          <input class="field" id="course-url" type="url" placeholder="Ссылка на курс" aria-label="Ссылка на курс" style="min-width:240px">
+          <button class="btn primary" type="button" id="open-course">Открыть курс в браузере</button>
+          <button class="btn" type="button" id="read-course">Прочитать курс</button>
+          <button class="btn" type="button" id="read-page">Прочитать страницу</button>
+        </div>
+        <p id="learning-status" role="status" aria-live="polite"></p>
+      </div>
+      <div class="section">
+        <h2>Вебинар</h2>
+        <details class="section" id="single-lesson">
+          <summary>Добавить видео или отдельное занятие</summary>
+          <p class="muted">Для урока вне курса достаточно ссылки. Содержимое пока не читается; запись, хранение и разбор моделью разрешаются отдельно ниже.</p>
+          <form id="single-lesson-form">
+            <label for="single-lesson-title">Название занятия</label>
+            <input class="field full" id="single-lesson-title" maxlength="180" placeholder="Например: сниппеты в VS Code" required>
+            <label for="single-lesson-url">Ссылка на видео или занятие</label>
+            <input class="field full" id="single-lesson-url" type="url" maxlength="300" placeholder="https://…" required>
+            <div class="row section">
+              <button class="btn primary" type="submit" id="single-lesson-add">Добавить занятие</button>
+              <button class="btn" type="button" id="single-lesson-open" hidden>Открыть в браузере</button>
+            </div>
+          </form>
+          <p id="single-lesson-status" role="status" aria-live="polite"></p>
+        </details>
+        <div class="row">
+          <label>Источник<br><select class="field" id="webinar-course" aria-label="Источник занятия"></select></label>
+          <label>Урок<br><select class="field" id="webinar-lesson" aria-label="Урок занятия"></select></label>
+        </div>
+        <div class="row">
+          <label>Окно<br><select class="field" id="capture-source" aria-label="Окно урока"></select></label>
+          <button class="btn" type="button" id="capture-pick">Это окно</button>
+          <button class="btn" type="button" id="capture-refresh">Обновить окна</button>
+          <button class="btn" type="button" id="capture-pause">Пауза кадра</button>
+        </div>
+        <p id="capture-note" class="muted" role="status"></p>
+        <details id="lesson-recording-rights">
+          <summary>Разрешение на запись выбранного урока</summary>
+          <p class="muted">Нужно право записывать этот материал, а не только доступ к просмотру. Выбери источник и урок выше. Пароль и ключ сюда не вставляй.</p>
+          <label for="lesson-recording-evidence">На каком основании можно записывать урок</label>
+          <textarea class="field full" id="lesson-recording-evidence" rows="2" maxlength="300" placeholder="Например: свой материал или разрешение автора на личную запись"></textarea>
+          <p><label class="check"><input type="checkbox" id="lesson-recording-capture"> Разрешаю получать кадры выбранного окна и, после отдельного подтверждения, звук его приложения</label></p>
+          <p><label class="check"><input type="checkbox" id="lesson-recording-retain"> Разрешаю сохранять запись и расшифровку этого урока на компьютере</label></p>
+          <p><label class="check"><input type="checkbox" id="lesson-recording-derived"> Разрешаю выделять из этого урока знания и методы для последующего применения</label></p>
+          <p><label class="check"><input type="checkbox" id="lesson-recording-model"> Разрешаю передавать фрагменты этого урока настроенной модели для разбора. Её вызовы дополнительно ограничивает допуск в настройках</label></p>
+          <p class="muted">Звук браузера может включать другие его вкладки. Закрой или выключи их перед записью. Передача модели разрешается только отдельной галочкой выше. Передача другим людям и включение микрофона не разрешаются.</p>
+          <p class="muted">Новое разрешение станет текущим для источника: прежняя область прав перестанет действовать. После отзыва старое разрешение не восстановится. Запись пока не начинается.</p>
+          <label for="lesson-recording-until">Срок разрешения — необязательно</label>
+          <input class="field" id="lesson-recording-until" type="datetime-local">
+          <div class="row section">
+            <button class="btn" type="button" id="lesson-recording-save">Разрешить запись этого урока</button>
+            <button class="btn" type="button" id="lesson-recording-revoke" disabled>Отозвать это разрешение</button>
+          </div>
+          <p id="lesson-recording-status" role="status" aria-live="polite"></p>
+        </details>
+        <div class="row">
+          <button class="btn primary" type="button" id="webinar-start">Я на вебинаре</button>
+          <button class="btn" type="button" id="webinar-stop">Закончить</button>
+          <button class="btn" type="button" data-go="outcome">После обучения</button>
+        </div>
+        <div class="stack">
+          <div>
+            <button class="btn" type="button" id="webinar-shot">Снять кадр</button>
+            <p class="muted">Сохранит кадр только выбранного окна, не весь экран</p>
+          </div>
+          <div>
+            <button class="btn" type="button" id="webinar-save">Вот это сохрани</button>
+            <p class="muted">Отметит важный момент: кадр + слова этой минуты</p>
+          </div>
+          <div>
+            <button class="btn" type="button" id="webinar-ask">Спросить по экрану</button>
+            <p class="muted">Спросит твою нейросеть про то, что сейчас на экране</p>
+          </div>
+        </div>
+        <div id="webinar-proof"></div>
+        <p id="webinar-sound" role="status"></p>
+        <p id="webinar-status" role="status"></p>
+      </div>
+      <details class="section" id="lesson-schedules">
+        <summary>Расписание занятий</summary>
+        <p class="muted">Запланируй одно занятие или серию. Сохранение расписания не начинает запись, не открывает школу и не разрешает платные вызовы.</p>
+        <form id="lesson-schedule-form">
+          <h3 id="lesson-schedule-heading">Новое занятие</h3>
+          <div class="row">
+            <label>Источник<br><select class="field" id="lesson-schedule-source" required><option value="">Сначала подключи источник курса</option></select></label>
+            <label>Начало по местному времени<br><input class="field" id="lesson-schedule-start" type="datetime-local" required></label>
+          </div>
+          <div class="row section">
+            <label>Часовой пояс IANA<br><input class="field" id="lesson-schedule-timezone" placeholder="Например: Europe/Moscow" required></label>
+            <label>Длительность, минут<br><input class="field" id="lesson-schedule-minutes" type="number" min="1" max="1440" value="60" required></label>
+          </div>
+          <div class="row section">
+            <label>Повторять<br><select class="field" id="lesson-schedule-repeat"><option value="once">Не повторять</option><option value="daily">Каждый день</option><option value="weekly">Каждую неделю</option></select></label>
+            <label>Всего занятий<br><input class="field" id="lesson-schedule-count" type="number" min="1" max="366" value="1" disabled required></label>
+            <label>Если часы переводятся назад<br><select class="field" id="lesson-schedule-fold"><option value="">Уточнить при необходимости</option><option value="0">Первое из двух одинаковых времён</option><option value="1">Второе из двух одинаковых времён</option></select></label>
+          </div>
+          <div class="row section">
+            <button class="btn primary" id="lesson-schedule-save" type="submit">Сохранить расписание</button>
+            <button class="btn" id="lesson-schedule-reset" type="button" hidden>Не менять</button>
+            <button class="btn" id="lesson-schedule-refresh" type="button">Обновить список</button>
+          </div>
+        </form>
+        <p id="lesson-schedule-status" role="status" aria-live="polite"></p>
+        <p class="muted">Для самостоятельного запуска выбери выше источник, урок и окно, затем разреши запуск отдельного занятия в списке. Оставь Ученика и разрешённый урок открытыми. Автоматического входа в аккаунт и запуска плеера нет. Разрешение действует до конца занятия и ещё 15 минут на разбор, но не дольше прав источника. Смена урока или окна требует нового занятия.</p>
+        <p><label class="check"><input type="checkbox" id="lesson-schedule-audio"> При подтверждении запуска разрешаю звук приложения выбранного окна, включая его дочерние процессы и другие вкладки того же браузера</label></p>
+        <p><label class="check"><input type="checkbox" id="lesson-schedule-understanding"> При подтверждении запуска разрешаю разобрать материал через настроенную модель. Нужны отдельные права источника и действующий допуск модели в настройках</label></p>
+        <div id="lesson-schedule-list" class="section"></div>
+      </details>
+      <dialog class="panel" id="lesson-schedule-confirm" aria-labelledby="lesson-schedule-confirm-title">
+        <form method="dialog">
+          <h3 id="lesson-schedule-confirm-title">Отменить занятие?</h3>
+          <p id="lesson-schedule-confirm-text"></p>
+          <div class="row section">
+            <button class="btn" value="cancel" autofocus>Не отменять</button>
+            <button class="btn primary" id="lesson-schedule-confirm-yes" value="confirm">Отменить</button>
+          </div>
+        </form>
+      </dialog>
+      <div class="section">
+        <h2>Учимся вместе</h2>
+        <div class="row">
+          <button class="btn" type="button" id="add-agent">Добавить агента</button>
+        </div>
+        <p id="program-note" role="status"></p>
+        <div id="program-list" class="section"></div>
+      </div>
+      <div class="section" id="kurs">
+        <h2>Пройти курс</h2>
+        <p>Вставь адрес кабинета. Откроется своё окно. Войди там сам и нажми «Я вошёл». Пароль я не вижу и не храню.</p>
+        <div class="row">
+          <input class="field" id="kurs-url" type="url" placeholder="Адрес кабинета" aria-label="Адрес кабинета" style="min-width:240px">
+          <button class="btn primary" type="button" id="kurs-open">Пройти курс</button>
+          <button class="btn" type="button" id="kurs-entered">Я вошёл</button>
+          <button class="btn" type="button" id="kurs-pause">Пауза</button>
+        </div>
+        <details id="course-rights">
+          <summary>Разрешение на материалы курса</summary>
+          <p class="muted">Вход в школу не означает разрешения на обработку материалов. Укажи основание: свои материалы, условия школы или разрешение автора. Не вставляй пароль или ключ.</p>
+          <label for="course-rights-evidence">На каком основании можно использовать материалы</label>
+          <textarea class="field" id="course-rights-evidence" rows="2" placeholder="Например: автор разрешил чтение и личное хранение"></textarea>
+          <p><label><input type="checkbox" id="course-rights-read"> Разрешаю читать материалы этого курса</label></p>
+          <p><label><input type="checkbox" id="course-rights-retain"> Разрешаю сохранять материалы на этом компьютере</label></p>
+          <label for="course-rights-until">До какого времени действует разрешение — необязательно</label>
+          <input class="field" id="course-rights-until" type="datetime-local">
+          <p class="muted">Эта форма не разрешает запись экрана и звука, передачу материалов модели или другим людям.</p>
+          <div class="row">
+            <button class="btn" type="button" id="course-rights-save">Сохранить разрешение</button>
+            <button class="btn" type="button" id="course-rights-revoke" disabled>Отозвать разрешение</button>
+          </div>
+          <p id="course-rights-status" role="status" aria-live="polite"></p>
+        </details>
+        <p id="kurs-status" role="status"></p>
+        <div id="kurs-opis"></div>
+        <h2 id="kurs-offers-title">Предложения</h2>
+        <div id="kurs-offers"></div>
+      </div>
+    </section>
+
+    <section id="chat" hidden>
+      <button class="btn back" type="button" data-go="home">← Назад</button>
+      <h1>Общение</h1>
+      <p>Здесь ты разговариваешь с Учеником голосом или текстом</p>
+      <div class="row section">
+        <label>Разговор <select class="field" id="dialogue-context" aria-label="Выбрать сохранённый разговор"><option value="default">Основной разговор</option></select></label>
+        <button class="btn" type="button" id="new-context">Новый разговор</button>
+        <button class="btn" type="button" data-example="Что было на прошлом уроке?">Что было на прошлом уроке?</button>
+        <button class="btn" type="button" data-example="Объясни, как подключить ключ">Объясни, как подключить ключ</button>
+        <button class="btn" type="button" data-example="Дай домашку">Дай домашку</button>
+      </div>
+      <div id="turns" class="section"></div>
+      <div id="voice-fix" class="section" hidden></div>
+      <p id="voice-note" class="muted" role="status"></p>
+      <form class="composer chat-composer" id="chat-form">
+        <input class="field grow" id="chat-q" placeholder="Спроси по своим материалам" aria-label="Сообщение">
+        <button class="btn mic" type="button" aria-pressed="false" aria-label="Говорить">Говорить</button>
+        <button class="btn" type="button" id="voice-interrupt">Прервать</button>
+        <button class="btn primary" type="submit">Отправить</button>
+      </form>
+    </section>
+
+    <section id="knowledge" hidden>
+      <button class="btn back" type="button" data-go="home">← Назад</button>
+      <div id="knowledge-list">
+        <h1>Моя энциклопедия</h1>
+        <p class="muted">Напиши слово из урока и нажми поиск. Открытая запись — это кусок твоего материала.</p>
+        <form class="section" id="search-form">
+          <input class="field full" id="search-q" placeholder="Найти в своих материалах" aria-label="Поиск" autocomplete="off">
+        </form>
+        <div class="row" id="knowledge-filters">
+          <button class="btn primary" type="button" data-kind="">Все</button>
+          <button class="btn" type="button" data-kind="method">Методы</button>
+          <button class="btn" type="button" data-kind="principle">Принципы</button>
+          <button class="btn" type="button" data-kind="concept">Понятия</button>
+          <button class="btn" type="button" data-kind="note">Заметки</button>
+        </div>
+        <p id="knowledge-status" class="muted section" role="status"></p>
+        <div id="hits"></div>
+      </div>
+      <div id="knowledge-detail" hidden></div>
+      <form class="composer" id="knowledge-ask">
+        <label class="grow" for="knowledge-q"><span class="muted">Спросить</span></label>
+        <input class="field grow" id="knowledge-q" placeholder="Спросить по этой теме" aria-label="Вопрос по знаниям">
+        <button class="btn primary" type="submit">Спросить</button>
+      </form>
+    </section>
+
+    <section id="notes" hidden>
+      <button class="btn back" type="button" data-go="home">← Назад</button>
+      <div id="note-list-wrap">
+        <h1>Заметки</h1>
+        <p class="muted">Напиши мысль. Её можно найти, исправить, привязать к материалу и удалить.</p>
+        <form class="section" id="note-search">
+          <input class="field full" id="note-query" placeholder="Найти заметку" aria-label="Найти заметку" autocomplete="off">
+        </form>
+        <form class="stack section" id="note-form" style="max-width:640px">
+          <textarea class="field full" id="note-text" rows="4" placeholder="Что сохранить" aria-label="Текст заметки"></textarea>
+          <button class="btn primary" type="submit">Сохранить заметку</button>
+        </form>
+        <p id="note-status" class="section" role="status"></p>
+        <div id="note-list"></div>
+      </div>
+      <div id="note-detail" hidden>
+        <button class="btn" type="button" id="note-close">К списку</button>
+        <h2 id="note-detail-title" class="section">Заметка</h2>
+        <p id="note-detail-source" class="muted"></p>
+        <form class="stack section" id="note-edit-form" style="max-width:640px">
+          <textarea class="field full" id="note-edit" rows="6" aria-label="Текст заметки"></textarea>
+          <label>Привязать к записи<br>
+            <select class="field full" id="note-bind" aria-label="Привязать к записи"></select>
+          </label>
+          <div class="row">
+            <button class="btn primary" type="submit" id="note-save">Сохранить</button>
+            <button class="btn" type="button" id="note-delete">Удалить</button>
+          </div>
+        </form>
+        <p id="note-detail-status" class="section" role="status"></p>
+      </div>
+    </section>
+
+    <section id="skills" hidden>
+      <button class="btn back" type="button" data-go="home">← Назад</button>
+      <div id="skill-list-wrap">
+        <h1>Навыки</h1>
+        <p class="muted">Здесь навыки из твоих уроков. Нажми навык, чтобы открыть его.</p>
+        <p id="skill-status" class="muted section" role="status"></p>
+        <div id="skill-list"></div>
+        <div class="note section">«Освоено» появится после проверки.</div>
+      </div>
+      <div id="skill-detail" hidden></div>
+      <form class="composer" id="skill-ask">
+        <label class="grow" for="skill-q"><span class="muted">Поговорим?</span></label>
+        <input class="field grow" id="skill-q" placeholder="Спросить про навык" aria-label="Вопрос про навык">
+        <button class="btn primary" type="submit">Спросить</button>
+      </form>
+    </section>
+
+    <section id="development" hidden>
+      <button class="btn back" type="button" data-go="home">← Назад</button>
+      <div id="proposal-list-wrap">
+        <h1>Развитие</h1>
+        <p class="muted">Здесь идеи, что изменить. Ничего не применится, пока ты не нажмёшь «Одобрить».</p>
+        <div id="progress-box" class="section"></div>
+        <p id="proposal-status" class="muted section" role="status"></p>
+        <div id="proposal-list"></div>
+      </div>
+      <div id="proposal-detail" hidden></div>
+      <form class="composer" id="proposal-ask">
+        <label class="grow" for="proposal-q"><span class="muted">Поговорим?</span></label>
+        <input class="field grow" id="proposal-q" placeholder="Спросить про проект" aria-label="Вопрос про проект">
+        <button class="btn primary" type="submit">Спросить</button>
+      </form>
+    </section>
+
+    <section id="connect" hidden>
+      <button class="btn back" type="button" data-go="home">← Назад</button>
+      <h1>Подключить к нейросети</h1>
+      <p class="muted">Нажми «Подключить» у программы, которая уже стоит у тебя.</p>
+      <div id="connect-apps" class="section"></div>
+      <p id="connect-status" class="section" role="status"></p>
+    </section>
+
+    <section id="telegram" hidden>
+      <button class="btn back" type="button" data-go="home">← Назад</button>
+      <h1>Telegram</h1>
+      <p class="muted">Нажми «Подключить Telegram». Я найду Telegram Desktop на этом компьютере и сделаю отдельный вход. Файлы Telegram не копируются.</p>
+      <button class="btn primary" type="button" id="tg-connect">Подключить Telegram</button>
+      <details class="section">
+        <summary>Если Telegram спросит код или пароль</summary>
+        <div class="stack section" style="max-width:640px">
+          <label>Код на этом компьютере<br><input class="field full" id="tg-passcode" type="password" autocomplete="off"></label>
+          <label>Облачный пароль<br><input class="field full" id="tg-cloud" type="password" autocomplete="off"></label>
+        </div>
+      </details>
+      <div class="section" style="max-width:640px">
+        <h2>Вопросы с телефона</h2>
+        <ol class="steps-list">
+          <li>Открой @BotFather в Telegram.</li>
+          <li>Напиши ему /newbot и ответь на вопросы.</li>
+          <li>Скопируй токен и вставь его в поле. Дальше Ученик проверит токен сам.</li>
+        </ol>
+        <label>Токен бота<br><input class="field full" id="tg-bot-token" type="password" autocomplete="off" aria-label="Токен бота"></label>
+        <div class="row">
+          <button class="btn" type="button" data-go="home">← Назад</button>
+          <button class="btn" type="button" id="tg-bot-save">Привязать бота</button>
+          <button class="btn primary" type="button" data-go="home">Дальше</button>
+        </div>
+        <p id="tg-bot-note" role="status"></p>
+      </div>
+      <p id="telegram-status" class="section" role="status"></p>
+      <div id="tg-plan"></div>
+      <details class="section" id="tg-read-settings" style="max-width:640px">
+        <summary>Что разрешено читать</summary>
+        <p class="muted">Вход сам по себе не разрешает чтение. Этот ручной запуск читает только сохранённый список, не более 200 текстов за 30 секунд. Расписание не включается.</p>
+        <p class="muted">Пока доступен ввод точных служебных данных одного источника. Если его тип или access_hash неизвестен, чтение не начнётся: все диалоги ради поиска не открываются. Это не форма входа: сессию, номер телефона и ключ приложения сюда не вставляй.</p>
+        <form class="stack section" id="tg-read-form">
+          <label>Название для списка<br><input class="field full" id="tg-read-title" maxlength="160" required></label>
+          <label>Числовой ID источника<br><input class="field full" id="tg-read-id" inputmode="numeric" pattern="[1-9][0-9]{0,18}" required></label>
+          <label>Точный тип<br><select class="field full" id="tg-read-kind"><option value="">Выбери подтверждённый тип</option><option value="broadcast">Канал</option><option value="megagroup">Учебная супергруппа</option><option value="chat">Обычная учебная группа</option></select></label>
+          <label>access_hash — только для канала или супергруппы<br><input class="field full" id="tg-read-hash" type="password" autocomplete="off"></label>
+          <label>Режим<br><select class="field full" id="tg-read-mode"><option value="once">Выбранный период, порциями</option><option value="regular">Дочитывать новые материалы вручную</option></select></label>
+          <label>Начало периода<br><input class="field full" id="tg-read-start" type="datetime-local" required></label>
+          <label>Конец периода, если нужен<br><input class="field full" id="tg-read-end" type="datetime-local"></label>
+          <label class="check"><input id="tg-read-consent" type="checkbox"> Разрешаю читать именно этот источник; сохранение заменит предыдущий список</label>
+          <label class="check"><input id="tg-read-retain" type="checkbox"> Разрешаю сохранять полученные тексты локально</label>
+          <label class="check"><input id="tg-read-infer" type="checkbox"> Разрешаю разбирать материал</label>
+          <label class="check"><input id="tg-read-external" type="checkbox"> Отдельно разрешаю передавать материал настроенной модели. Эта кнопка модель не запускает и расходы не разрешает</label>
+          <label class="check"><input id="tg-read-participants" type="checkbox"> Для группы: есть разрешение участников</label>
+          <label class="check"><input id="tg-read-content" type="checkbox"> Для группы: есть право использовать учебные материалы</label>
+          <button class="btn" type="submit" id="tg-read-save">Сохранить только этот источник, без чтения</button>
+        </form>
+        <div class="row section">
+          <button class="btn primary" type="button" id="tg-read-pull">Прочитать следующую порцию сохранённого списка</button>
+          <button class="btn" type="button" id="tg-read-revoke">Отозвать разрешение читать</button>
+        </div>
+        <p id="tg-read-note" role="status" aria-live="polite"></p>
+      </details>
+    </section>
+
+    <section id="settings" hidden>
+      <button class="btn back" type="button" data-go="home">← Назад</button>
+      <h1>Настройки</h1>
+      <p id="mind-line" class="connected-mark">Думает через: пока не выбрано</p>
+      <button class="btn" type="button" id="mind-check">Проверить</button>
+      <button class="btn" type="button" id="device-check">Проверить устройство</button>
+      <button class="btn" type="button" id="notify-check">Проверить уведомление</button>
+      <p class="muted">Выбери своего поставщика, вставь ключ и укажи точное имя модели из его кабинета. Для другого поставщика также укажи адрес API. Сохранение настроек не вызывает модель и не разрешает расходы.</p>
+      <div class="row section">
+        <button class="btn primary" type="button" id="connect-vscode">Подключить к VS Code</button>
+        <button class="btn" type="button" data-go="connect">Найти программы</button>
+        <button class="btn" type="button" data-go="telegram">Подключить Telegram</button>
+      </div>
+      <form class="stack section" id="settings-form" style="max-width:640px">
+        <label>Сохранённое подключение<br><select class="field full" id="saved-connection"><option value="">Новое подключение</option></select></label>
+        <label>Как подключить<br><select class="field full" id="connection-mode"><option value="api_key">По API-ключу</option><option value="subscription_cli">По подписке — через агентный клиент</option></select></label>
+        <label>Формат API<br><select class="field full" id="provider-protocol"><option value="auto">Авто — по адресу, без запроса</option><option value="openai">OpenAI-совместимый</option><option value="anthropic">Anthropic-совместимый</option></select></label>
+        <div id="subscription-fields" hidden>
+          <label>Агентный клиент<br><select class="field full" id="cli-tool"></select></label>
+          <label>Путь к программе (необязательно)<br><input class="field full" id="cli-path" autocomplete="off"></label>
+          <p class="muted">Клиент использует твой собственный вход. API-ключ ему не передаётся. Инструменты Ученика подключаются через MCP; сохранение настроек не запускает клиент.</p>
+        </div>
+        <label>Где купил<br><select class="field full" id="seller" aria-label="Где купил"></select></label>
+        <label>Ключ<br><input class="field full" id="api-key" type="password" autocomplete="off" placeholder="Вставь ключ"></label>
+        <details open>
+          <summary>Адрес и модель</summary>
+          <label>Адрес API (Base URL) от поставщика<br><input class="field full" id="base-url" autocomplete="off" placeholder="Для поставщика из списка подставится при сохранении"></label>
+          <label>Точное имя модели у поставщика<br><input class="field full" id="model" autocomplete="off" placeholder="Скопируй имя модели из своего кабинета"></label>
+        </details>
+        <div class="row">
+          <button class="btn primary" type="submit">Сохранить</button>
+          <button class="btn" type="button" id="clear-key">Удалить ключ</button>
+          <button class="btn" type="button" data-go="connect">Подключить к нейросети</button>
+        </div>
+      </form>
+      <p id="settings-status" class="section" role="status"></p>
+      <div class="section" style="max-width:640px">
+        <h2>Интеллектуальный исполнитель</h2>
+        <p class="muted">Работает здесь через выбранное совместимое подключение. Сам выбирает поиск, чтение материалов и проверку цитат. По твоей просьбе может сохранять кандидаты методов и результаты в базу Ученика. Терминал и VS Code для этого не нужны. Освоение навыка этим не подтверждается.</p>
+        <label><input id="agent-enabled" type="checkbox"> Разрешаю инструменты изучения и локального сохранения в задачах диалога</label>
+        <p class="muted">Отправка материалов требует отдельного разрешения ниже. Один ответ исполнителя может потребовать несколько запросов; каждый входит в общий лимит. Для API — не больше 24 запросов за одну задачу. Для подписки внутренние обращения и расходы учитывает агентный клиент; локальный лимит относится к запускам задач, не к его внутренним запросам. Shell, публикации и изменение других агентов недоступны.</p>
+        <div class="row"><button class="btn" type="button" id="agent-save">Сохранить режим</button><button class="btn" type="button" id="agent-stop">Остановить новые шаги</button></div>
+        <p id="agent-status" role="status"></p>
+      </div>
+      <div class="section" style="max-width:640px">
+        <h2>Расходы на ответы</h2>
+        <p class="muted">Без твоего разрешения модель не вызывается. Расходы и остаток средств контролируй в кабинете поставщика. Ученик ограничивает число обращений и срок разрешения, но не устанавливает денежный потолок.</p>
+        <form class="stack" id="model-budget-form" style="display:grid;gap:12px">
+          <label>Как учитывать расходы<br><select class="field full" id="model-cost-mode"><option value="supplier_managed">Контролирую в кабинете поставщика</option><option value="USD">Дополнительно укажу расчётный резерв в USD</option></select></label>
+          <label id="model-reserve-label" hidden>Резерв на один запрос, USD<br><input class="field full" id="model-reserve" type="number" min="0.000001" max="10000" step="0.000001" disabled></label>
+          <label>Не больше запросов<br><input class="field full" id="model-max-calls" type="number" min="1" max="1000" value="1" required></label>
+          <label>Срок разрешения, часов<br><input class="field full" id="model-hours" type="number" min="1" max="24" value="1" required></label>
+          <label>Максимальный размер ответа, токенов<br><input class="field full" id="model-max-output" type="number" min="128" max="16384" value="4096" required></label>
+          <label><input id="model-vision" type="checkbox"> Разрешаю отправить кадр для ответа на мой вопрос и до трёх выбранных кадров при разборе занятия. Непрерывное видео не передаётся.</label>
+          <label><input id="model-local-materials" type="checkbox"> Разрешаю передавать мои локальные материалы для ответов и изучения исполнителем. Он может читать полный текст по частям. Права школы и Telegram проверяются отдельно.</label>
+          <label><input id="model-lesson-summary" type="checkbox"> Разрешаю разбирать расшифровку при завершении занятия по частям. Каждая часть — отдельный запрос в пределах указанного общего лимита.</label>
+          <label><input id="model-qualification" type="checkbox"> Разрешаю сравнение навыка с двумя запросами модели. Для материала также нужно разрешить передачу локальных фрагментов.</label>
+          <button class="btn" type="submit">Посмотреть разрешение</button>
+        </form>
+        <pre id="model-budget-preview" class="note" hidden></pre>
+        <label id="model-budget-accept-label" hidden><input id="model-budget-accept" type="checkbox"> Разрешаю указанные обращения. Расходы контролирую у поставщика; Ученик не гарантирует предел списания.</label>
+        <div class="row section">
+          <button class="btn primary" id="model-budget-confirm" type="button" hidden>Разрешить указанные расходы</button>
+          <button class="btn" id="model-budget-revoke" type="button">Запретить новые запросы</button>
+        </div>
+        <p id="model-budget-status" class="section" role="status"></p>
+        <form id="model-reconcile-form" class="stack section" hidden>
+          <p>Списание предыдущего запроса ещё не сверено. Найди этот запрос в кабинете поставщика и укажи фактическое списание. Сверка не повторяет запрос.</p>
+          <label>Запрос для сверки<br><select id="model-unknown-request" class="field full"></select></label>
+          <label>Списание по данным поставщика, USD<br><input id="model-actual-usd" class="field full" type="number" min="0" step="0.000001" required></label>
+          <label>Номер или ссылка сверки, без ключей и паролей<br><input id="model-supplier-reference" class="field full" minlength="4" maxlength="200" required></label>
+          <button type="submit" class="btn">Подтвердить сверку без повтора запроса</button>
+        </form>
+      </div>
+      <div class="section" style="max-width:640px">
+        <h2>Второй Мозг</h2>
+        <p class="muted">Ученик читает нужные записи из твоего существующего Мозга. Отдельная память не создаётся, записи Мозга не меняются.</p>
+        <button class="btn" type="button" id="brain-check">Проверить подключение</button>
+        <p id="brain-status" class="section" role="status">Подключение ещё не проверялось.</p>
+        <form class="stack section" id="brain-search-form">
+          <label>Что найти в Мозге<br><input class="field full" id="brain-query" maxlength="2000" required autocomplete="off" placeholder="Например: как мы договорились работать"></label>
+          <button class="btn" type="submit">Найти в Мозге</button>
+        </form>
+        <div id="brain-results" class="section"></div>
+      </div>
+      <div class="section" style="max-width:640px">
+        <h2>Резервная копия знаний</h2>
+        <p class="muted">Занятия, навыки и зарегистрированные вложения сохранятся на этом компьютере. Ключи в копию не входят. Исходные данные не заменяются.</p>
+        <div class="row">
+          <button class="btn" type="button" id="backup-create">Сделать копию</button>
+          <button class="btn" type="button" id="backup-restore">Восстановить последнюю отдельно</button>
+          <button class="btn primary" type="button" id="backup-open" hidden>Открыть восстановленную копию</button>
+          <button class="btn" type="button" id="backup-original">Открыть исходные данные</button>
+          <button class="btn" type="button" id="update-check">Проверить обновление</button>
+          <button class="btn" type="button" id="update-download" hidden>Скачать установщик</button>
+        </div>
+        <p id="backup-status" class="section" role="status"></p>
+        <p id="backup-current" class="section muted"></p>
+        <label>Сохранённые наборы данных<br><select class="field full" id="backup-instance"></select></label>
+        <button class="btn" type="button" id="backup-selected">Открыть выбранные данные</button>
+      </div>
+      <div class="section" style="max-width:640px">
+        <h2>Файлы и рабочие документы</h2>
+        <p id="materials-warning" class="muted"></p>
+        <div id="material-files" class="stack section"></div>
+      </div>
+      <div class="section" style="max-width:640px">
+        <h2>Речь</h2>
+        <p>Говорить можно с главной: сказанное останется в чате.</p>
+        <details>
+          <summary>Для опытных</summary>
+          <p class="muted">Выключить микрофон — я перестану слушать, пока снова не разрешишь.</p>
+          <p class="muted">Говорю только сюда — слушаю только это окно, не другие программы.</p>
+          <p class="muted">Я на созвоне — не занимаю микрофон, чтобы тебя слышали собеседники.</p>
+          <p class="muted">Тихий режим — не говорю вслух, только пишу.</p>
+          <p class="muted">Отвечать голосом — отвечаю вслух, не только текстом.</p>
+          <div class="row">
+            <button class="btn" type="button" id="voice-mic-switch">Выключить микрофон</button>
+            <button class="btn" type="button" id="voice-private">Говорю только сюда</button>
+            <button class="btn" type="button" id="voice-call">Я на созвоне</button>
+            <button class="btn" type="button" id="voice-quiet">Тихий режим</button>
+            <button class="btn" type="button" id="voice-tts">Отвечать голосом</button>
+          </div>
+        </details>
+        <p id="voice-settings-note" class="muted section" role="status"></p>
+      </div>
+    </section>
+
+    <section id="outcome" hidden>
+      <button class="btn back" type="button" data-go="learning">← Назад</button>
+      <h1>После обучения</h1>
+      <p class="muted">Чему научился, кому отдать и чего не хватает. Список ничего не записывает.</p>
+      <p id="outcome-status" class="section" role="status"></p>
+      <details class="section" id="course-summary-panel">
+        <summary>Итог целого курса</summary>
+        <p class="muted">Сопоставь сохранённые разборы всех уроков одного источника. Выбранный на экране обучения отдельный урок не ограничивает этот итог. Покрытие материала не доказывает качество или освоение.</p>
+        <div class="row section">
+          <label>Курс<br><select class="field" id="course-summary-source" aria-label="Курс для общего итога"><option value="">Выбери источник курса</option></select></label>
+          <button class="btn" type="button" id="course-summary-sources-refresh">Обновить источники</button>
+          <button class="btn" type="button" id="course-summary-read" disabled>Показать сохранённый итог</button>
+        </div>
+        <p id="course-summary-status" class="section" role="status" aria-live="polite">Выбери источник. Чтение сохранённого итога не вызывает модель.</p>
+        <div id="course-summary-coverage" class="section" hidden></div>
+        <p id="course-summary-flags" class="muted" hidden></p>
+        <pre id="course-summary-text" class="note section" style="white-space:pre-wrap;overflow-wrap:anywhere;font:inherit" hidden></pre>
+        <details class="section" id="course-summary-evidence" hidden>
+          <summary>Уроки и источники итога</summary>
+          <p class="muted">Исходные разборы и твои уточнения остаются отдельными. Связи записей не означают, что противоречия решены.</p>
+          <pre id="course-summary-refs" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>
+        </details>
+        <details class="section">
+          <summary>Разобрать весь курс через модель</summary>
+          <p class="muted">Кнопка ниже отправит разрешённые сохранённые разборы и отдельные уточнения настроенной модели. Частей и вызовов может быть несколько. Нужны отдельные права на выделение знаний и передачу модели для каждого материала, а также действующее разрешение расходов и числа запросов в настройках. Эта галочка не выдаёт ни прав на материалы, ни допуска расходов.</p>
+          <p><label class="check"><input type="checkbox" id="course-summary-confirm"> Хочу разобрать все уроки выбранного источника, включая доступные фрагменты, если часть курса ещё не разобрана</label></p>
+          <button class="btn primary" type="button" id="course-summary-build" disabled>Разобрать весь курс через модель</button>
+        </details>
+      </details>
+      <h2>Чему научился</h2>
+      <div id="outcome-studied"></div>
+      <h2 class="section">Кому отдать</h2>
+      <div id="outcome-give"></div>
+      <h2 class="section">Чего не хватает</h2>
+      <div id="outcome-missing"></div>
+      <div id="outcome-detail" class="section" hidden>
+        <h2 id="outcome-title">Правка</h2>
+        <p id="outcome-sha" class="muted"></p>
+        <pre id="outcome-diff" class="note"></pre>
+        <div class="row">
+          <button class="btn" type="button" id="outcome-telegram">Отправить на подтверждение в Telegram</button>
+          <button class="btn" type="button" id="outcome-apply">Применить</button>
+          <button class="btn" type="button" id="outcome-rollback">Откатить</button>
+        </div>
+        <p id="outcome-detail-status" role="status"></p>
+      </div>
+      <h2 class="section">Не трогаю</h2>
+      <div id="outcome-locked"></div>
+    </section>
+
+    <section id="activity" hidden>
+      <button class="btn back" type="button" data-go="home">← Назад</button>
+      <h1>Деятельность</h1>
+      <p class="muted">Здесь видно, что я уже сделал.</p>
+      <p id="event-line" class="muted" role="status"></p>
+      <div id="tasks" class="section"></div>
+      <h2 class="section">Расписание</h2>
+      <p class="muted">Напиши, о чём напомнить, и нажми «Поставить».</p>
+      <form class="row section" id="schedule-form">
+        <input class="field grow" id="schedule-text" placeholder="Практика" aria-label="О чём напомнить">
+        <button class="btn primary" type="submit">Поставить</button>
+      </form>
+      <p id="schedule-status" role="status"></p>
+      <div id="schedule-list"></div>
+    </section>
+  </main>
+  <footer>Ученик <span id="app-version"></span></footer>
+  <div id="wizard-bar">
+    <button class="btn" type="button" id="wizard-back">← Назад</button>
+    <button class="btn" type="button" id="talk-now">Поговорим</button>
+    <button class="btn" type="button" id="wizard-skip" hidden>Пропустить</button>
+    <button class="btn primary" type="button" id="wizard-go">Дальше</button>
+  </div>
+  <script src="vendor/marked.min.js"></script>
+  <script src="vendor/purify.min.js"></script>
+  <script src="app.js"></script>
+  <script src="telegram_read_ui.js"></script>
+</body>
+</html>

@@ -1,0 +1,145 @@
+name: mac-build-and-verify
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  PYTHONUTF8: '1'
+  PYTHONIOENCODING: utf-8
+  PYTHONDONTWRITEBYTECODE: '1'
+  OPENTELE_NO_FETCH: '1'
+  MACOSX_DEPLOYMENT_TARGET: '14.0'
+jobs:
+  build:
+    name: build-${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: aarch64-apple-darwin
+            arch: arm64
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            arch: x86_64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Native host and dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = '${{ matrix.arch }}'
+          python -c "import platform; assert platform.machine() == '${{ matrix.arch }}'"
+          python -m pip install -r core/requirements.txt -r platform/macos/requirements-build.txt
+      - name: Select installed SDK with Metal 26 declarations
+        shell: bash
+        run: |
+          set -euo pipefail
+          selected="$(find /Applications -maxdepth 1 -name 'Xcode_26*.app' | sort -V | tail -1)"
+          test -n "$selected"
+          echo "DEVELOPER_DIR=$selected/Contents/Developer" >> "$GITHUB_ENV"
+          "$selected/Contents/Developer/usr/bin/xcodebuild" -version
+      - name: Build native ScreenCaptureKit adapter
+        shell: bash
+        run: |
+          set -euo pipefail
+          export RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=/src --remap-path-prefix=$HOME/.cargo=/cargo"
+          cargo build --release --manifest-path platform/macos/capture/Cargo.toml
+          lipo -archs platform/macos/capture/target/release/uchenik-mac-capture
+      - name: Freeze unchanged production core and models
+        shell: bash
+        run: |
+          set -euo pipefail
+          python probes/prepare-mac.py
+          mkdir -p src-tauri/binaries
+          cp dist/uchenik-core src-tauri/binaries/uchenik-core-${{ matrix.target }}
+          chmod +x src-tauri/binaries/uchenik-core-${{ matrix.target }}
+          lipo -archs dist/uchenik-core
+      - name: Build application and disk image
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --ignore-scripts
+          export RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=/src --remap-path-prefix=$HOME/.cargo=/cargo"
+          npx tauri icon src-tauri/icons/icon.png -o src-tauri/icons
+          npx tauri build --target '${{ matrix.target }}' --config src-tauri/tauri.macos.conf.json --bundles app,dmg
+          mkdir -p mac-package
+          find src-tauri/target/${{ matrix.target }}/release/bundle/dmg -name '*.dmg' -exec cp {} mac-package/ \;
+          test "$(find mac-package -name '*.dmg' | wc -l | tr -d ' ')" = 1
+          shasum -a 256 mac-package/*.dmg > mac-package/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-package-${{ matrix.target }}
+          path: mac-package/
+          if-no-files-found: error
+          retention-days: 7
+  verify:
+    name: verify-${{ matrix.target }}
+    needs: build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: aarch64-apple-darwin
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac-package-${{ matrix.target }}
+          path: downloaded
+      - name: Install and launch on a fresh native Mac
+        shell: bash
+        run: |
+          set -euo pipefail
+          python probes/verify-mac.py downloaded/*.dmg '${{ matrix.target }}'
+      - name: Export installed payload for offline privacy inspection
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p mac-evidence
+          if test -d /Applications/Ученик.app; then
+            python - <<'PYSCAN'
+          from pathlib import Path
+          import hashlib, json, os, tarfile
+          app = Path('/Applications/Ученик.app')
+          files = []
+          for path in sorted(app.rglob('*')):
+              name = path.relative_to(app).as_posix()
+              if path.is_symlink():
+                  files.append({'file': name, 'symlink': os.readlink(path)})
+              elif path.is_file():
+                  files.append({'file': name, 'bytes': path.stat().st_size,
+                                'sha256': hashlib.file_digest(path.open('rb'), 'sha256').hexdigest()})
+          Path('mac-evidence/installed-files.json').write_text(json.dumps(files, ensure_ascii=False, indent=2), encoding='utf-8')
+          with tarfile.open('mac-evidence/installed-app.tar.gz', 'w:gz') as archive:
+              archive.add(app, arcname=app.name)
+          PYSCAN
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-evidence-${{ matrix.target }}
+          path: mac-evidence/
+          if-no-files-found: warn
+          retention-days: 7

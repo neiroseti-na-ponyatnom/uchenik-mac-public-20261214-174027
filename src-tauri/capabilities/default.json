@@ -1,0 +1,16 @@
+{
+  "identifier": "default",
+  "description": "Локальное окно Ученика",
+  "windows": ["main", "float"],
+  "remote": {
+    "urls": ["http://127.0.0.1:*", "http://localhost:*"]
+  },
+  "permissions": [
+    "core:default",
+    "dialog:default",
+    "allow-pick-folder",
+    "allow-float-window",
+    "allow-session",
+    "allow-instance-restart"
+  ]
+}

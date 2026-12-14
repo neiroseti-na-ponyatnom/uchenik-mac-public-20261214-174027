@@ -1,0 +1,13 @@
+[package]
+name = "uchenik-mac-capture"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+screencapturekit = { git = "https://github.com/doom-fish/screencapturekit-rs", rev = "27b09df700ec55a668391b485aed2de56a95cb54", features = ["macos_14_0"] }
+serde_json = "1.0"
+png = "0.18"
+
+[profile.release]
+strip = true

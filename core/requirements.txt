@@ -1,0 +1,22 @@
+openai==1.109.1
+mcp==1.30.0
+sherpa-onnx==2.0.3
+sherpa-onnx-core==2.0.3
+av==19.0.2
+numpy==1.26.4
+keyring==25.7.0
+cryptography==51.0.1
+wsproto==1.3.2
+tzdata==2026.6
+aiogram==3.34.0
+telethon==1.44.0
+opentele2==1.2.1
+Pillow==13.0.0
+PyAudioWPatch==0.2.12.9; sys_platform == "win32"
+comtypes==1.5.0; sys_platform == "win32"
+
+pypdf==7.3.0
+python-docx==1.2.0
+openpyxl==3.1.5
+python-pptx==1.0.2
+playwright==1.65.3

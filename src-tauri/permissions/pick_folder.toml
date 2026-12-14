@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-pick-folder"
+description = "Системный диалог выбора папки"
+commands.allow = ["pick_folder"]

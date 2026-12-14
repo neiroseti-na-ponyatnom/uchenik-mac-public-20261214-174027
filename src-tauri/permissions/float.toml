@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-float-window"
+description = "Окно Учимся вместе"
+commands.allow = ["open_float", "float_compact", "float_restore"]

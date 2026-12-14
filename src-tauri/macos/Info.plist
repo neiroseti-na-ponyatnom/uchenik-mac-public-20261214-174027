@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDisplayName</key>
+  <string>Ученик</string>
+  <key>CFBundleName</key>
+  <string>Ученик</string>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>ru</string>
+  <key>CFBundleLocalizations</key>
+  <array>
+    <string>ru</string>
+  </array>
+  <key>LSHasLocalizedDisplayName</key>
+  <true/>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>Ученик сохраняет кадры выбранного окна и слушает звук его приложения, только когда ты разрешаешь запись занятия. Другие вкладки этого же приложения тоже могут звучать. Микрофон для записи занятия не используется.</string>
+  <key>NSAudioCaptureUsageDescription</key>
+  <string>Ученик распознаёт звук приложения выбранного занятия на этом Mac. Запись начинается только после твоего разрешения и останавливается вместе с занятием.</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Ученик слушает вас, только когда вы нажали «Говорить». Речь распознаётся на этом компьютере.</string>
+</dict>
+</plist>

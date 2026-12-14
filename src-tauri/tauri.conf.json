@@ -1,0 +1,49 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Ученик",
+  "mainBinaryName": "uchenik",
+  "version": "0.1.10",
+  "identifier": "app.uchenik.core",
+  "build": {
+    "frontendDist": "../ui",
+    "devUrl": "http://127.0.0.1:8765"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "Ученик",
+        "width": 1200,
+        "height": 800,
+        "url": "http://127.0.0.1:8765/"
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis", "dmg", "app"],
+    "macOS": {
+      "infoPlist": "macos/Info.plist"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "installerHooks": "windows/hooks.nsi"
+      }
+    },
+    "resources": {
+      "macos/ru.lproj/": "ru.lproj/"
+    },
+    "externalBin": ["binaries/uchenik-core"],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/icon.png",
+      "icons/icon.ico"
+    ]
+  }
+}

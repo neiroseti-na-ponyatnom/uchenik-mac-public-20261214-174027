@@ -1,0 +1,9 @@
+[[permission]]
+identifier = "allow-session"
+description = "Секрет окна и папка, выбранная системным диалогом"
+commands.allow = ["session_token", "pick_import"]
+
+[[permission]]
+identifier = "allow-instance-restart"
+description = "Перезапустить Ученика после выбора восстановленных данных и остановки своего ядра"
+commands.allow = ["restart_application"]

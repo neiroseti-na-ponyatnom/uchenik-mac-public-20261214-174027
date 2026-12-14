@@ -1,0 +1,5 @@
+anthropic==2.18.0
+httpx2==2.18.1
+httpcore2==2.18.1
+docstring-parser==0.18.0
+pyinstaller==6.22.3
