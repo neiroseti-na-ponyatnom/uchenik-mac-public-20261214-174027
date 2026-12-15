@@ -83,6 +83,26 @@ jobs:
           npm install --ignore-scripts
           export RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=/src --remap-path-prefix=$HOME/.cargo=/cargo"
           npx tauri icon src-tauri/icons/icon.png -o src-tauri/icons
+          hdiutil() {
+            if [[ "${1:-}" != create ]]; then
+              command hdiutil "$@"
+              return $?
+            fi
+            local attempt status
+            for attempt in 1 2 3; do
+              if command hdiutil "$@"; then
+                return 0
+              else
+                status=$?
+              fi
+              if [[ "$attempt" -eq 3 ]]; then
+                return "$status"
+              fi
+              echo "::warning::hdiutil create failed (attempt $attempt/3); retrying in 10s" >&2
+              sleep 10
+            done
+          }
+          export -f hdiutil
           npx tauri build --target '${{ matrix.target }}' --config src-tauri/tauri.macos.conf.json --bundles app,dmg
           app="$(find src-tauri/target/${{ matrix.target }}/release/bundle/macos -maxdepth 1 -name '*.app' -type d)"
           test -n "$app"
