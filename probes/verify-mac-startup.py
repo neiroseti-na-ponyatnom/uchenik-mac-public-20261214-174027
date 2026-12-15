@@ -46,10 +46,17 @@ if len(sys.argv) == 2 and sys.argv[1] == '--fixture':
     fixture()
     raise SystemExit(0)
 
+def canonical_test_folder(folder):
+    # macOS /var -> /private/var: Tauri отвергает symlink в пути executable.
+    # Меняем только путь тестовой копии, не защиту и не установленную app.
+    return folder.resolve(strict=True)
+
+
 source = Path(sys.argv[1]).resolve()
 output = Path(sys.argv[2]).resolve()
 output.mkdir(parents=True, exist_ok=True)
-folder = Path(tempfile.mkdtemp(prefix='uchenik-startup-acceptance-'))
+folder_unresolved = Path(tempfile.mkdtemp(prefix='uchenik-startup-acceptance-'))
+folder = canonical_test_folder(folder_unresolved)
 app = folder / source.name
 subprocess.run(['ditto', str(source), str(app)], check=True)
 core = app / 'Contents/MacOS/uchenik-core'
@@ -81,7 +88,10 @@ int main(void) {
 subprocess.run(['xcrun', 'clang', '-mmacosx-version-min=12.0', str(launcher), '-o', str(core)], check=True)
 subprocess.run(['codesign', '--force', '--sign', '-', '--timestamp=none', str(core)], check=True)
 subprocess.run(['codesign', '--force', '--sign', '-', '--timestamp=none', str(app)], check=True)
-report = {'status': 'FAIL', 'isolated_copy': True, 'cases': []}
+report = {'status': 'FAIL', 'isolated_copy': True, 'cases': [],
+          'temporary_root_canonicalized': folder_unresolved != folder,
+          'original_root_symlink_count': sum(p.is_symlink() for p in (folder_unresolved, *folder_unresolved.parents)),
+          'launch_path_symlink_count': sum(p.is_symlink() for p in (app, *app.parents))}
 
 
 def test_environment(home, mode):
@@ -107,6 +117,7 @@ def ax_close():
 
 
 try:
+    assert report['launch_path_symlink_count'] == 0, 'Путь тестовой app содержит symlink'
     report['launcher_executable'] = os.access(core, os.X_OK)
     signature = subprocess.run(['codesign', '--verify', '--deep', '--strict', str(app)], capture_output=True)
     report['isolated_signature_valid'] = signature.returncode == 0
