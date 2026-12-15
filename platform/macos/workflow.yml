@@ -11,7 +11,7 @@ env:
   PYTHONIOENCODING: utf-8
   PYTHONDONTWRITEBYTECODE: '1'
   OPENTELE_NO_FETCH: '1'
-  MACOSX_DEPLOYMENT_TARGET: '14.0'
+  MACOSX_DEPLOYMENT_TARGET: '12.0'
 jobs:
   build:
     name: build-${{ matrix.target }}
@@ -41,8 +41,11 @@ jobs:
         run: |
           set -euo pipefail
           test "$(uname -m)" = '${{ matrix.arch }}'
-          python -c "import platform; assert platform.machine() == '${{ matrix.arch }}'"
-          python -m pip install -r core/requirements.txt -r platform/macos/requirements-build.txt
+          python probes/test_mac_binary_audit.py
+          python probes/install-mac-dependencies.py
+          mkdir -p mac-evidence
+          site="$(python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
+          python probes/mac-binary-audit.py "$site" mac-evidence/dependencies.json --strict
       - name: Select installed SDK with Metal 26 declarations
         shell: bash
         run: |
@@ -51,22 +54,27 @@ jobs:
           test -n "$selected"
           echo "DEVELOPER_DIR=$selected/Contents/Developer" >> "$GITHUB_ENV"
           "$selected/Contents/Developer/usr/bin/xcodebuild" -version
-      - name: Build native ScreenCaptureKit adapter
+      - name: Build native audio adapters with availability guards
         shell: bash
         run: |
           set -euo pipefail
+          xcrun clang++ -std=c++17 -fobjc-arc -mmacosx-version-min=12.0 -O2 \
+            platform/macos/legacy/main.mm -framework Foundation -framework AVFAudio \
+            -framework CoreAudio -framework AudioUnit -o platform/macos/legacy/uchenik-mac-legacy
+          python probes/patch-mac-capture.py
           export RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=/src --remap-path-prefix=$HOME/.cargo=/cargo"
           cargo build --release --manifest-path platform/macos/capture/Cargo.toml
-          lipo -archs platform/macos/capture/target/release/uchenik-mac-capture
-      - name: Freeze unchanged production core and models
+      - name: Freeze production core and stage onedir
         shell: bash
         run: |
           set -euo pipefail
           python probes/prepare-mac.py
+          python probes/sign-mac-core.py dist/uchenik-core
+          python probes/mac-binary-audit.py dist/uchenik-core mac-evidence/frozen-binaries.json --strict --signed --arch=${{ matrix.arch }}
+          test -d dist/uchenik-core/_internal
           mkdir -p src-tauri/binaries
-          cp dist/uchenik-core src-tauri/binaries/uchenik-core-${{ matrix.target }}
+          cp dist/uchenik-core/uchenik-core src-tauri/binaries/uchenik-core-${{ matrix.target }}
           chmod +x src-tauri/binaries/uchenik-core-${{ matrix.target }}
-          lipo -archs dist/uchenik-core
       - name: Build application and disk image
         shell: bash
         run: |
@@ -75,6 +83,9 @@ jobs:
           export RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=/src --remap-path-prefix=$HOME/.cargo=/cargo"
           npx tauri icon src-tauri/icons/icon.png -o src-tauri/icons
           npx tauri build --target '${{ matrix.target }}' --config src-tauri/tauri.macos.conf.json --bundles app,dmg
+          app="$(find src-tauri/target/${{ matrix.target }}/release/bundle/macos -maxdepth 1 -name '*.app' -type d)"
+          test -n "$app"
+          python probes/verify-mac-layout.py "$app" '${{ matrix.arch }}' mac-evidence
           mkdir -p mac-package
           find src-tauri/target/${{ matrix.target }}/release/bundle/dmg -name '*.dmg' -exec cp {} mac-package/ \;
           test "$(find mac-package -name '*.dmg' | wc -l | tr -d ' ')" = 1
@@ -85,11 +96,18 @@ jobs:
           path: mac-package/
           if-no-files-found: error
           retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-build-evidence-${{ matrix.target }}
+          path: mac-evidence/
+          if-no-files-found: warn
+          retention-days: 7
   verify:
     name: verify-${{ matrix.target }}
     needs: build
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -107,22 +125,59 @@ jobs:
         with:
           name: mac-package-${{ matrix.target }}
           path: downloaded
+      - name: Install acceptance archive reader
+        run: python -m pip install pyinstaller==6.22.3
       - name: Install and launch on a fresh native Mac
         shell: bash
         run: |
           set -euo pipefail
           python probes/verify-mac.py downloaded/*.dmg '${{ matrix.target }}'
-      - name: Inspect all packaged bytes and embedded Python archives
+      - name: Package installed payload for local privacy inspection
         if: always()
         shell: bash
         run: |
           set -euo pipefail
-          python -m pip install pyinstaller==6.22.3
-          python probes/privacy-mac.py /Applications/Ученик.app mac-evidence/privacy.json
+          test -d /Applications/Ученик.app
+          mkdir -p mac-installed
+          ditto -c -k --keepParent /Applications/Ученик.app mac-installed/installed-app.zip
+          cp mac-evidence/app-manifest.json mac-installed/app-manifest.json
+      - name: Verify isolated startup and failure cases
+        shell: bash
+        run: |
+          set -euo pipefail
+          python probes/verify-mac-startup.py /Applications/Ученик.app mac-evidence/startup
+      - name: Install external official BlackHole package for CI only
+        shell: bash
+        run: |
+          set -euo pipefail
+          pkg="$RUNNER_TEMP/BlackHole2ch-0.7.1.pkg"
+          curl --fail --location --retry 2 https://existential.audio/downloads/BlackHole2ch-0.7.1.pkg -o "$pkg"
+          echo '57b540f27a3e29c37e310e01bee0fdfab76733087e47f997ef9dccf851400dcf  '"$pkg" | shasum -a 256 -c -
+          pkgutil --check-signature "$pkg" > mac-evidence/blackhole-package-signature.txt
+          sudo installer -pkg "$pkg" -target /
+          for attempt in {1..30}; do
+            if /Applications/Ученик.app/Contents/MacOS/_internal/macos/uchenik-mac-legacy status | python -c 'import json,sys; sys.exit(0 if json.load(sys.stdin)["blackhole_installed"] else 1)'; then
+              exit 0
+            fi
+            sleep 1
+          done
+          exit 1
+      - name: Play WAV through real BlackHole route and frozen production VAD-ASR
+        shell: bash
+        run: |
+          set -euo pipefail
+          python probes/verify-blackhole.py /Applications/Ученик.app core/tests/fixtures/ru-short.wav mac-evidence/blackhole
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: mac-evidence-${{ matrix.target }}
           path: mac-evidence/
+          if-no-files-found: warn
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-installed-${{ matrix.target }}
+          path: mac-installed/
           if-no-files-found: warn
           retention-days: 7

@@ -80,7 +80,20 @@ def vad_file(wav: str, output: str) -> int:
         except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
             preflight = {'error': type(exc).__name__ + ': ' + str(exc)[:1000]}
     import hashlib
-    result = {'ok': True, 'text': text, 'rate': rate, 'phrases_before_finish': live,
+    layout = {'executable': sys.executable,
+              'meipass': str(getattr(sys, '_MEIPASS', '')),
+              'loaded_python': []}
+    if sys.platform == 'darwin':
+        import ctypes
+        dyld = ctypes.CDLL(None)
+        dyld._dyld_image_count.restype = ctypes.c_uint32
+        dyld._dyld_get_image_name.argtypes = [ctypes.c_uint32]
+        dyld._dyld_get_image_name.restype = ctypes.c_char_p
+        for index in range(dyld._dyld_image_count()):
+            name = dyld._dyld_get_image_name(index)
+            if name and Path(name.decode()).name.lower() in {'python', 'libpython3.12.dylib'}:
+                layout['loaded_python'].append(name.decode())
+    result = {'ok': True, 'runtime_layout': layout, 'text': text, 'rate': rate, 'phrases_before_finish': live,
               'chunks': chunks, 'input_samples': len(samples), 'asr_calls': len(supplied),
               'asr_samples': sum(map(len, supplied)) // 4,
               'fixture_sha256': hashlib.sha256(Path(wav).read_bytes()).hexdigest(),

@@ -771,9 +771,13 @@ fn close_startup(app: tauri::AppHandle) {
 #[cfg(target_os = "macos")]
 fn start_mac_core(app: tauri::AppHandle) {
     thread::spawn(move || {
+        let started = Instant::now();
         let result = ensure_core(&app);
         MAC_STARTUP_FAILED.store(result.is_err(), Ordering::SeqCst);
         MAC_STARTUP_DONE.store(true, Ordering::SeqCst);
+        if std::env::var("UCHENIK_MAC_DIAGNOSTICS").ok().as_deref() == Some("1") {
+            eprintln!("MAC_CORE_STARTUP {} {:.3}", if result.is_ok() { "ready" } else { "failed" }, started.elapsed().as_secs_f64());
+        }
         if result.is_ok() && !MAC_STARTUP_CANCEL.load(Ordering::SeqCst) {
             let navigate = app.clone();
             let _ = app.run_on_main_thread(move || {

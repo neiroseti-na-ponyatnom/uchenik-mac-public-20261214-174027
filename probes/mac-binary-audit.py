@@ -21,7 +21,27 @@ def deployment_versions(load_commands):
     return versions
 
 
-def audit(root):
+def linked_paths(load_commands):
+    """Пути загрузки, без LC_ID_DYLIB: идентификатор не является зависимостью."""
+    result = []
+    for block in load_commands.split('Load command'):
+        match = re.search(r'^\s*cmd (LC_[A-Z_]+)\s*$', block, re.MULTILINE)
+        if not match:
+            continue
+        command = match.group(1)
+        if command == 'LC_RPATH':
+            field = 'path'
+        elif command in {'LC_LOAD_DYLIB', 'LC_LOAD_WEAK_DYLIB', 'LC_REEXPORT_DYLIB',
+                         'LC_LOAD_UPWARD_DYLIB', 'LC_LAZY_LOAD_DYLIB'}:
+            field = 'name'
+        else:
+            continue
+        path = re.search(r'^\s*' + field + r' (.+) \(offset \d+\)\s*$', block, re.MULTILINE)
+        result.append({'command': command, 'path': path.group(1) if path else None})
+    return result
+
+
+def audit(root, signed=False, expected_arch=None):
     root = Path(root).resolve()
     rows, failures = [], []
     magic = {bytes.fromhex(x) for x in ('cffaedfe', 'cefaedfe', 'feedfacf', 'feedface',
@@ -46,16 +66,47 @@ def audit(root):
                 continue
             failures.append({'file': name, 'error': 'MACHO_ARCHITECTURES_UNREADABLE'})
             continue
-        for arch in archs.stdout.split():
+        architectures = archs.stdout.split()
+        if expected_arch and expected_arch not in architectures:
+            failures.append({'file': name, 'error': 'REQUIRED_ARCHITECTURE_MISSING'})
+        for arch in architectures:
+            signature = None
+            if signed:
+                checked = subprocess.run(['codesign', '--verify', '--strict', '--all-architectures', str(path)],
+                                         capture_output=True, text=True)
+                described = subprocess.run(['codesign', '--display', '--arch', arch, '--verbose=4', str(path)],
+                                           capture_output=True, text=True)
+                details = described.stdout + described.stderr
+                flags = re.search(r'\bflags=(0x[0-9a-fA-F]+)', details)
+                signature = {'verified': checked.returncode == 0,
+                             'details': details, 'verification_stderr': checked.stderr}
+                if checked.returncode or described.returncode or not flags:
+                    failures.append({'file': name, 'arch': arch, 'error': 'SIGNATURE_EVIDENCE_FAILED'})
+                elif int(flags.group(1), 16) & 0x10000:
+                    failures.append({'file': name, 'arch': arch, 'error': 'HARDENED_RUNTIME_ENABLED'})
             result = subprocess.run(['otool', '-arch', arch, '-l', str(path)], capture_output=True, text=True)
             dependencies = subprocess.run(['otool', '-arch', arch, '-L', str(path)], capture_output=True, text=True)
             versions = deployment_versions(result.stdout)
             vtool = subprocess.run(['xcrun', 'vtool', '-arch', arch, '-show-build', str(path)],
                                    capture_output=True, text=True)
+            links = linked_paths(result.stdout)
+            if signed:
+                # Проверка переносимости конечного пакета; исходные wheels ещё
+                # могут иметь пути, которые PyInstaller штатно переписывает.
+                for link in links:
+                    value = link['path']
+                    if value is None or not value.startswith(('/usr/lib/', '/System/Library/',
+                                                              '@loader_path/', '@executable_path/', '@rpath/')):
+                        failures.append({'file': name, 'arch': arch,
+                                         'error': 'NONPORTABLE_DYLIB_PATH', **link})
+                if vtool.returncode or deployment_versions(vtool.stdout) != versions:
+                    failures.append({'file': name, 'arch': arch, 'error': 'VTOOL_EVIDENCE_MISMATCH'})
             row = {'file': name, 'arch': arch, 'minimum_versions': versions,
+                   'linked_paths': links,
                    'otool_load_commands': result.stdout,
                    'otool_dependencies': dependencies.stdout,
                    'vtool_build': vtool.stdout, 'vtool_returncode': vtool.returncode,
+                   'signature': signature,
                    'dependencies': [line.strip().split(' (compatibility')[0]
                                     for line in dependencies.stdout.splitlines()[1:]],
                    'otool_ok': result.returncode == 0 and dependencies.returncode == 0}
@@ -72,7 +123,9 @@ def audit(root):
 
 
 if __name__ == '__main__':
-    report = audit(sys.argv[1])
+    report = audit(sys.argv[1], signed='--signed' in sys.argv[3:],
+                   expected_arch=next((arg.split('=', 1)[1] for arg in sys.argv[3:]
+                                       if arg.startswith('--arch=')), None))
     output = Path(sys.argv[2]); output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
     print('Mach-O slices:', len(report['mach_o_slices']), 'incompatible:', len(report['failures']))

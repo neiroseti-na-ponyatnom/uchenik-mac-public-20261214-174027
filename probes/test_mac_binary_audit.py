@@ -46,21 +46,65 @@ Load command 2
     def test_no_deployment_evidence_is_not_inferred_from_sdk(self):
         self.assertEqual(audit_module.deployment_versions('Load command 1\n cmd LC_BUILD_VERSION\n sdk 12.0\n version 1230.1\n'), [])
 
-    def run_audit(self, minimum):
+    def run_audit(self, minimum, signed=False, runtime_arch=None, extra_commands='', vtool_code=0):
         with tempfile.TemporaryDirectory() as folder:
             Path(folder, 'native').write_bytes(bytes.fromhex('cffaedfe'))
             def run(args, **kwargs):
                 if args[0] == 'lipo':
                     text = 'x86_64 arm64\n'
+                elif args[0] == 'codesign':
+                    arch = args[args.index('--arch') + 1] if '--arch' in args else None
+                    text = 'CodeDirectory flags=' + ('0x10002(runtime)' if arch == runtime_arch and runtime_arch else '0x2(adhoc)')
                 elif '-l' in args:
-                    text = commands('12.0' if args[2] == 'x86_64' else minimum)
+                    text = commands('12.0' if args[2] == 'x86_64' else minimum) + extra_commands
                 elif '-L' in args:
                     text = 'native:\n /usr/lib/libSystem.B.dylib (compatibility version 1.0.0)\n'
                 else:
                     text = commands(minimum)
-                return subprocess.CompletedProcess(args, 0, text, '')
+                return subprocess.CompletedProcess(args, vtool_code if args[0] == 'xcrun' else 0, text, '')
             with patch.object(audit_module.subprocess, 'run', side_effect=run):
-                return audit_module.audit(folder)
+                return audit_module.audit(folder, signed=signed)
+
+    def test_dependency_ids_are_not_loaded_paths(self):
+        text = '''Load command 1
+ cmd LC_ID_DYLIB
+ name /build-machine/library.dylib (offset 24)
+Load command 2
+ cmd LC_LOAD_DYLIB
+ name @loader_path/library.dylib (offset 24)
+Load command 3
+ cmd LC_RPATH
+ path @executable_path/../Frameworks (offset 12)
+'''
+        self.assertEqual(audit_module.linked_paths(text), [
+            {'command': 'LC_LOAD_DYLIB', 'path': '@loader_path/library.dylib'},
+            {'command': 'LC_RPATH', 'path': '@executable_path/../Frameworks'},
+        ])
+
+    def test_packaged_dependency_paths_fail_closed(self):
+        for value in ('/build-machine/lib.dylib', 'lib.dylib', None):
+            with self.subTest(value=value):
+                extra = '\nLoad command 3\n cmd LC_LOAD_DYLIB\n'
+                if value is not None:
+                    extra += ' name ' + value + ' (offset 24)\n'
+                result = self.run_audit('12.0', signed=True, extra_commands=extra)
+                self.assertEqual(result['status'], 'FAIL')
+                self.assertTrue(all(row['error'] == 'NONPORTABLE_DYLIB_PATH' for row in result['failures']))
+        for value in ('/usr/lib/libSystem.B.dylib', '/System/Library/Frameworks/CoreAudio.framework/CoreAudio',
+                      '@loader_path/lib.dylib', '@executable_path/_internal/lib.dylib', '@rpath/lib.dylib'):
+            with self.subTest(value=value):
+                extra = '\nLoad command 3\n cmd LC_LOAD_DYLIB\n name ' + value + ' (offset 24)\n'
+                self.assertEqual(self.run_audit('12.0', signed=True, extra_commands=extra)['status'], 'PASS')
+
+    def test_packaged_vtool_failure_is_not_ignored(self):
+        result = self.run_audit('12.0', signed=True, vtool_code=1)
+        self.assertEqual(result['status'], 'FAIL')
+        self.assertTrue(all(row['error'] == 'VTOOL_EVIDENCE_MISMATCH' for row in result['failures']))
+
+    def test_signature_is_checked_for_each_universal_slice(self):
+        self.assertEqual(self.run_audit('12.0', signed=True)['status'], 'PASS')
+        result = self.run_audit('12.0', signed=True, runtime_arch='arm64')
+        self.assertEqual(result['failures'], [{'file': 'native', 'arch': 'arm64', 'error': 'HARDENED_RUNTIME_ENABLED'}])
 
     def test_all_universal_slices_pass_only_for_compatible_os(self):
         result = self.run_audit('12.0')

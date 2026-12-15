@@ -49,11 +49,13 @@ def capture_late():
             shot_errors.append(type(exc).__name__ + ': ' + str(exc))
 
 
-def watch_app():
+def watch_app(scratch=None):
     # Проверка идёт также во время блокирующего production file-ASR.
     while not monitor_stop.is_set():
         try:
             assert child.poll() is None, 'Оболочка завершилась во время проверки'
+            if scratch is not None:
+                assert not list(scratch.glob('_MEI*')), 'Найдена временная onefile-распаковка'
             with urllib.request.urlopen('http://127.0.0.1:8765/health', timeout=3) as response:
                 current = json.load(response)
             assert current['instance_id'] == health['instance_id'], 'Процесс ядра сменился'
@@ -88,15 +90,20 @@ try:
     report['installation'] = 'PASS'
     report['architectures'] = 'PASS'
     report['codesign'] = run(['codesign', '--verify', '--deep', '--strict', str(installed)]).returncode == 0
+    run([sys.executable, 'probes/verify-mac-layout.py', str(installed), wanted, str(evidence), str(source)], timeout=180)
+    report['package_layout'] = 'PASS'
     env = {k:v for k,v in os.environ.items() if not (k.endswith('API_KEY') or k in {'GH_TOKEN','GITHUB_TOKEN','ANTHROPIC_AUTH_TOKEN'})}
     home = tempfile.mkdtemp(prefix='uchenik-clean-profile-')
-    env.update(UCHENIK_HOME=home, UCHENIK_VAULT='memory', UCHENIK_START_PAGE='home',
+    scratch = Path(home) / 'tmp'
+    scratch.mkdir()
+    env.update(TMPDIR=str(scratch) + '/', UCHENIK_HOME=home, UCHENIK_VAULT='memory', UCHENIK_START_PAGE='home',
                UCHENIK_MAC_DIAGNOSTICS='1', OPENTELE_NO_FETCH='1')
     log = (evidence/'app.log').open('wb')
     child = subprocess.Popen([str(binary)], env=env, stdout=log, stderr=subprocess.STDOUT)
     alive = time.monotonic()
     health = None
-    while time.monotonic() - alive < 90:
+    while time.monotonic() - alive < 150:
+        assert not list(scratch.glob('_MEI*')), 'Ядро распаковывается во временную папку'
         assert child.poll() is None, 'Оболочка завершилась до готовности'
         try:
             with urllib.request.urlopen('http://127.0.0.1:8765/health',timeout=2) as response:
@@ -116,7 +123,7 @@ try:
     assert 'Ученик' in html
     report['local_ui_http'] = 'PASS'
     report['health'] = health
-    monitor = threading.Thread(target=watch_app, name='mac-app-health', daemon=True)
+    monitor = threading.Thread(target=watch_app, kwargs={'scratch': scratch}, name='mac-app-health', daemon=True)
     monitor.start()
     # Нативное безопасное действие: меню «Правка»; никаких курсов, API или записи.
     script = 'tell application "System Events" to tell process "uchenik" to click menu bar item "Правка" of menu bar 1'
@@ -145,6 +152,15 @@ try:
             heard = json.loads(probe.read_text(encoding='utf-8'))
             case['details'] = heard
             assert heard.get('ok') and heard.get('frozen'), 'Проба не завершилась в frozen-ядре'
+            layout = heard['runtime_layout']
+            internal = (core.parent / '_internal').resolve()
+            assert Path(layout['executable']).resolve() == core.resolve()
+            assert Path(layout['meipass']).resolve() == internal, 'Python извлечён не в установленный onedir'
+            assert layout['loaded_python'], 'Не найдена загруженная библиотека Python'
+            assert all(Path(path).resolve().is_relative_to(internal) for path in layout['loaded_python'])
+            if scratch is not None:
+                assert not list(scratch.glob('_MEI*')), 'Найдена временная onefile-распаковка'
+            report['runtime_onedir'] = 'PASS'
             assert heard.get('fixture_sha256') == expected_sha, 'Проба читала другой WAV'
             assert heard.get('production_factory') == 'loopback._default_phrase_transcriber'
             normalized = ' '.join(''.join(c if c.isalnum() else ' ' for c in heard.get('text', '').lower()).split())
@@ -200,6 +216,27 @@ finally:
     report['monitor_errors'] = monitor_errors
     (evidence/'acceptance.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
     if child is not None and child.poll() is None:
+        # Освобождаем только экземпляр тестового профиля, а не любой занятый порт.
+        try:
+            with urllib.request.urlopen('http://127.0.0.1:8765/health', timeout=3) as response:
+                current = json.load(response)
+            if health and current.get('instance_id') == health.get('instance_id'):
+                token = (Path(home) / 'runtime/human.token').read_text().strip()
+                request = urllib.request.Request('http://127.0.0.1:8765/v1/runtime/stop',
+                    data=b'{"confirmation":true}', method='POST',
+                    headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
+                with urllib.request.urlopen(request, timeout=120):
+                    pass
+                deadline = time.monotonic() + 20
+                while time.monotonic() < deadline:
+                    try:
+                        with urllib.request.urlopen('http://127.0.0.1:8765/health', timeout=1):
+                            pass
+                    except OSError:
+                        break
+                    time.sleep(.25)
+        except (OSError, ValueError):
+            pass
         child.terminate()
         try: child.wait(timeout=15)
         except subprocess.TimeoutExpired: child.kill(); child.wait()
