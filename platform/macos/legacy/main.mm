@@ -3,6 +3,10 @@
 #import <AVFAudio/AVFAudio.h>
 #import <CoreAudio/CoreAudio.h>
 #import <AudioUnit/AudioUnit.h>
+#import <AppKit/AppKit.h>
+#import <ImageIO/ImageIO.h>
+#include <dlfcn.h>
+#include <cmath>
 #include <atomic>
 #include <csignal>
 #include <cstdio>

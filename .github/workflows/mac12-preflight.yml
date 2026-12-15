@@ -25,6 +25,8 @@ jobs:
         with:
           python-version: '3.12'
       - uses: dtolnay/rust-toolchain@stable
+      - name: Prepare evidence directory
+        run: mkdir -p mac-evidence
       - name: Install Mac-only dependencies
         shell: bash
         run: |

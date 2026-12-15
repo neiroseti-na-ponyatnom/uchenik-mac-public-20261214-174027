@@ -5,7 +5,7 @@ import json
 import subprocess
 import sys
 
-root = Path(__file__).resolve().parents[2]
+root = Path(__file__).resolve().parents[1]
 requirements = root / 'core/requirements.txt'
 overrides = {'av': '14.2.0', 'playwright': '1.56.0', 'cryptography': '46.0.3'}
 lines = []

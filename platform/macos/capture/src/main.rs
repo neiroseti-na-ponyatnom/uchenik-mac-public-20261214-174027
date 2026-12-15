@@ -136,12 +136,33 @@ fn audio(content: &SCShareableContent, wanted: &Value) -> Result<()> {
     if bad.load(Ordering::Acquire) { return Err("AUDIO_OVERFLOW_OR_FORMAT_ERROR".into()); }
     Ok(())
 }
+fn os_version() -> Result<(u32, u32)> {
+    let output = std::process::Command::new("/usr/bin/sw_vers")
+        .arg("-productVersion").output()?;
+    if !output.status.success() { return Err("MACOS_VERSION_UNAVAILABLE".into()); }
+    let value = String::from_utf8(output.stdout)?;
+    let mut parts = value.trim().split('.');
+    let major = parts.next().ok_or("MACOS_VERSION_INVALID")?.parse()?;
+    let minor = parts.next().ok_or("MACOS_VERSION_INVALID")?.parse()?;
+    Ok((major, minor))
+}
 fn run() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let command = args.get(1).map(String::as_str).ok_or("COMMAND_REQUIRED")?;
+    let version = os_version()?;
     if command == "check" {
         println!("{}", json!({"backend":"ScreenCaptureKit", "permission":unsafe { CGPreflightScreenCaptureAccess() }, "rate":16000, "channels":1}));
         return Ok(());
+    }
+    // До любого обращения к FFI ScreenCaptureKit; флаг Cargo означает SDK, не ОС.
+    if version < (12, 3) {
+        return Err("Для выбора окна нужна macOS 12.3 или новее.".into());
+    }
+    if command == "audio" && version < (13, 0) {
+        return Err("На macOS 12 звук компьютера записывается через внешний BlackHole 2ch.".into());
+    }
+    if command == "shot" && version < (14, 0) {
+        return Err("Для снимков окна нужна macOS 14 или новее. Запись звука работает отдельно.".into());
     }
     permission(command == "list")?;
     let content = SCShareableContent::get()?;
