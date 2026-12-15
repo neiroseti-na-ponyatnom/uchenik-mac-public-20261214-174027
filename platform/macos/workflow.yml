@@ -21,7 +21,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
+          - os: macos-14
             target: aarch64-apple-darwin
             arch: arm64
           - os: macos-15-intel
@@ -46,11 +46,11 @@ jobs:
           mkdir -p mac-evidence
           site="$(python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
           python probes/mac-binary-audit.py "$site" mac-evidence/dependencies.json --strict
-      - name: Select installed SDK with Metal 26 declarations
+      - name: Select newest SDK available on the native host
         shell: bash
         run: |
           set -euo pipefail
-          selected="$(find /Applications -maxdepth 1 -name 'Xcode_26*.app' | sort -V | tail -1)"
+          selected="$(find /Applications -maxdepth 1 -name 'Xcode_*.app' | sort -V | tail -1)"
           test -n "$selected"
           echo "DEVELOPER_DIR=$selected/Contents/Developer" >> "$GITHUB_ENV"
           "$selected/Contents/Developer/usr/bin/xcodebuild" -version
@@ -112,7 +112,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
+          - os: macos-14
             target: aarch64-apple-darwin
           - os: macos-15-intel
             target: x86_64-apple-darwin
