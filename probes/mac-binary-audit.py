@@ -95,8 +95,11 @@ def audit(root, signed=False, expected_arch=None):
                 # могут иметь пути, которые PyInstaller штатно переписывает.
                 for link in links:
                     value = link['path']
-                    if value is None or not value.startswith(('/usr/lib/', '/System/Library/',
-                                                              '@loader_path/', '@executable_path/', '@rpath/')):
+                    relative_root = (link['command'] == 'LC_RPATH'
+                                     and value in ('@loader_path', '@executable_path'))
+                    if value is None or not (relative_root or value.startswith((
+                            '/usr/lib/', '/System/Library/', '@loader_path/',
+                            '@executable_path/', '@rpath/'))):
                         failures.append({'file': name, 'arch': arch,
                                          'error': 'NONPORTABLE_DYLIB_PATH', **link})
                 if vtool.returncode or deployment_versions(vtool.stdout) != versions:

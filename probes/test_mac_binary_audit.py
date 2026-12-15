@@ -96,6 +96,20 @@ Load command 3
                 extra = '\nLoad command 3\n cmd LC_LOAD_DYLIB\n name ' + value + ' (offset 24)\n'
                 self.assertEqual(self.run_audit('12.0', signed=True, extra_commands=extra)['status'], 'PASS')
 
+    def test_relative_rpath_root_is_valid_but_not_bare_dependency(self):
+        for value in ('@loader_path', '@executable_path'):
+            with self.subTest(value=value):
+                rpath = '\nLoad command 3\n cmd LC_RPATH\n path ' + value + ' (offset 12)\n'
+                self.assertEqual(self.run_audit('12.0', signed=True, extra_commands=rpath)['status'], 'PASS')
+                dependency = '\nLoad command 3\n cmd LC_LOAD_DYLIB\n name ' + value + ' (offset 24)\n'
+                self.assertEqual(self.run_audit('12.0', signed=True, extra_commands=dependency)['status'], 'FAIL')
+
+    def test_absolute_compiler_rpath_is_rejected(self):
+        extra = '\nLoad command 3\n cmd LC_RPATH\n path /opt/compiler/lib (offset 12)\n'
+        result = self.run_audit('12.0', signed=True, extra_commands=extra)
+        self.assertEqual(result['status'], 'FAIL')
+        self.assertTrue(all(row['error'] == 'NONPORTABLE_DYLIB_PATH' for row in result['failures']))
+
     def test_packaged_vtool_failure_is_not_ignored(self):
         result = self.run_audit('12.0', signed=True, vtool_code=1)
         self.assertEqual(result['status'], 'FAIL')

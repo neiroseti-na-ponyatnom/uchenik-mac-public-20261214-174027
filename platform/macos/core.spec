@@ -18,6 +18,24 @@ for module in ('anthropic', 'pypdf', 'docx', 'openpyxl', 'pptx', 'sherpa_onnx', 
 a = Analysis([str(root/'core/launch.py')], pathex=[str(root/'core')],
              binaries=binaries, datas=datas, hiddenimports=hiddenimports,
              excludes=['mcp.cli','openai.helpers'], optimize=0)
+# ctypes-поиск может собрать Homebrew OpenSSL и затереть библиотеку Python.
+# Сохраняем те же ABI-3 библиотеки из поставки самого интерпретатора.
+import _ssl
+from PyInstaller.depend.bindepend import get_imports
+python_openssl = {}
+for dependency, resolved in get_imports(_ssl.__file__):
+    name = Path(dependency).name
+    if name in ('libssl.3.dylib', 'libcrypto.3.dylib'):
+        assert resolved and Path(resolved).is_file(), name
+        assert Path(resolved).resolve().is_relative_to(Path(sys.base_prefix).resolve()), name
+        python_openssl[name] = str(Path(resolved).resolve())
+assert set(python_openssl) == {'libssl.3.dylib', 'libcrypto.3.dylib'}
+replacements = {'libssl.dylib': 'libssl.3.dylib', 'libcrypto.dylib': 'libcrypto.3.dylib'}
+a.binaries = [(destination, python_openssl[replacements.get(Path(destination).name,
+               Path(destination).name)] if replacements.get(Path(destination).name,
+               Path(destination).name) in python_openssl else source, kind)
+              for destination, source, kind in a.binaries]
+print('PYTHON_OPENSSL_PINNED', sorted(python_openssl))
 a.datas = [entry for entry in a.datas if not (entry[0].replace('\\','/').startswith('av-')
            and '.dist-info/licenses/__pycache__/' in entry[0].replace('\\','/'))]
 pyz = PYZ(a.pure)
