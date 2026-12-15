@@ -27,6 +27,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Prepare evidence directory
         run: mkdir -p mac-evidence
+      - name: Test deployment parser
+        run: python probes/test_mac_binary_audit.py
       - name: Install Mac-only dependencies
         shell: bash
         run: |

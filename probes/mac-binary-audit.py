@@ -6,6 +6,21 @@ import subprocess
 import sys
 
 
+def deployment_versions(load_commands):
+    """Версия ОС — только minos, либо version в старой команде min-OS."""
+    versions = []
+    for block in load_commands.split('Load command'):
+        if re.search(r'^\s*cmd LC_BUILD_VERSION\s*$', block, re.MULTILINE):
+            field = 'minos'
+        elif re.search(r'^\s*cmd LC_VERSION_MIN_MACOSX\s*$', block, re.MULTILINE):
+            field = 'version'
+        else:
+            continue
+        versions.extend(re.findall(r'^\s*' + field + r'\s+(\d+\.\d+(?:\.\d+)?)\s*$',
+                                   block, re.MULTILINE))
+    return versions
+
+
 def audit(root):
     root = Path(root).resolve()
     rows, failures = [], []
@@ -34,10 +49,13 @@ def audit(root):
         for arch in archs.stdout.split():
             result = subprocess.run(['otool', '-arch', arch, '-l', str(path)], capture_output=True, text=True)
             dependencies = subprocess.run(['otool', '-arch', arch, '-L', str(path)], capture_output=True, text=True)
-            versions = re.findall(r'\b(?:minos|version)\s+(\d+\.\d+(?:\.\d+)?)',
-                                  '\n'.join(block for block in result.stdout.split('Load command')
-                                            if 'LC_BUILD_VERSION' in block or 'LC_VERSION_MIN_MACOSX' in block))
+            versions = deployment_versions(result.stdout)
+            vtool = subprocess.run(['xcrun', 'vtool', '-arch', arch, '-show-build', str(path)],
+                                   capture_output=True, text=True)
             row = {'file': name, 'arch': arch, 'minimum_versions': versions,
+                   'otool_load_commands': result.stdout,
+                   'otool_dependencies': dependencies.stdout,
+                   'vtool_build': vtool.stdout, 'vtool_returncode': vtool.returncode,
                    'dependencies': [line.strip().split(' (compatibility')[0]
                                     for line in dependencies.stdout.splitlines()[1:]],
                    'otool_ok': result.returncode == 0 and dependencies.returncode == 0}

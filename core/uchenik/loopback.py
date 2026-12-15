@@ -126,7 +126,10 @@ def start_listen(*, binding=None) -> dict:
         _capture_requested = (requested, max(0.0, elapsed - (time.monotonic() - requested)))
         _thread = threading.Thread(target=_listen, name="uchenik-loopback", daemon=True)
         _thread.start()
-    return {**sound_status(), "status": "starting", "note": "Открываю звук приложения выбранного окна. Микрофон остаётся отдельным."}
+    return {**sound_status(), "status": "starting", "note": (
+        'Открываю звук компьютера через BlackHole. Личный микрофон не используется.'
+        if _audio_source() == 'blackhole-output' else
+        'Открываю звук приложения выбранного окна. Микрофон остаётся отдельным.')}
 
 
 def resume_listen() -> dict:

@@ -222,8 +222,13 @@ int main(int argc, const char *argv[]) {
             if ([command isEqual:@"guard"]) return Guard();
             if ([command isEqual:@"status"]) {
                 NSOperatingSystemVersion os = NSProcessInfo.processInfo.operatingSystemVersion;
-                JSON(@{@"blackhole_installed":@(BlackHole() != 0), @"major":@(os.majorVersion),
-                       @"backend":os.majorVersion < 13 ? @"blackhole-output" : @"screencapturekit-application"});
+                NSMutableDictionary *state = [@{@"blackhole_installed":@(BlackHole() != 0), @"major":@(os.majorVersion),
+                       @"backend":os.majorVersion < 13 ? @"blackhole-output" : @"screencapturekit-application"} mutableCopy];
+                // UID нужен только локальной CI-пробе; в обычный отчёт его не выводим.
+                if (argc == 3 && !strcmp(argv[2], "--route-details")) {
+                    state[@"default_output_uid"] = StringProperty(DefaultOutput(), kAudioDevicePropertyDeviceUID);
+                }
+                JSON(state);
                 return 0;
             }
             if ([command isEqual:@"audio"] && argc == 3 && !strcmp(argv[2], "--consent-computer-output")) {

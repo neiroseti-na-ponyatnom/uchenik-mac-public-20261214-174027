@@ -56,6 +56,11 @@ def identity(native: dict) -> dict:
 
 
 def capture_window(native: dict) -> bytes:
+    if sys.platform == 'darwin':
+        import platform
+        version = platform.mac_ver()[0]
+        if version and int(version.split('.')[0]) < 14:
+            raise OSError('Для снимков окна нужна macOS 14 или новее. Запись звука работает отдельно.')
     if identity(native) != native:
         raise OSError('Выбранное окно изменилось.')
     data = _run('shot', native, binary=True)
