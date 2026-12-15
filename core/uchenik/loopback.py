@@ -27,19 +27,27 @@ _capture_requested = None  # (monotonic, lesson elapsed); не сбрасыва�
 
 
 def _audio_source() -> str:
-    return 'screencapturekit-application' if sys.platform == 'darwin' else 'wasapi-process-loopback'
+    if sys.platform == 'darwin':
+        from uchenik.mac_audio import uses_blackhole
+        return 'blackhole-output' if uses_blackhole() else 'screencapturekit-application'
+    return 'wasapi-process-loopback'
 
 
 def _audio_scope() -> str:
+    if _audio_source() == 'blackhole-output':
+        return 'computer_output'
     return 'selected_application' if sys.platform == 'darwin' else 'selected_process_tree'
 
 
 def sound_status() -> dict:
     import importlib.util
     available = sys.platform == "win32" and importlib.util.find_spec("comtypes") is not None
+    mac_audio = {}
     if sys.platform == 'darwin':
         from uchenik.mac_capture import available as mac_available
-        available = mac_available()
+        from uchenik.mac_audio import status as mac_audio_status
+        mac_audio = mac_audio_status()
+        available = mac_audio.get('available', mac_available())
     with _lock:
         hearing = _thread is not None and _thread.is_alive() and _ready.is_set() and not _stop.is_set()
         remembering = bool(_lines or _marks)
@@ -58,10 +66,13 @@ def sound_status() -> dict:
             "context_id": _binding['context_id'] if _binding else None,
             "source": _audio_source() if available else "unavailable", "hear": hearing,
             "see": seeing, "remember": remembering,
-            "label": "Звук приложения выбранного окна и его дочерних процессов. В браузере сюда могут попасть другие вкладки."
-                     if available else "Захват звука приложения недоступен. Общий звук и личный микрофон не используются вместо него.",
+            "label": mac_audio.get('label') or ("Звук приложения выбранного окна и его дочерних процессов. В браузере сюда могут попасть другие вкладки."
+                     if available else "Захват звука приложения недоступен. Общий звук и личный микрофон не используются вместо него."),
             "status": "blocked" if failure or not available else "running" if hearing else "idle",
-            "note": failure, "teacher_isolated": False, "capture_scope": _audio_scope(),
+            "note": failure or mac_audio.get('note', ''), "teacher_isolated": False, "capture_scope": _audio_scope(),
+            "computer_output_consent_required": mac_audio.get('computer_output_consent_required', False),
+            "install_required": mac_audio.get('install_required', False),
+            "install_url": mac_audio.get('install_url', ''),
             "owner_microphone_captured": False,
             "gaps": gaps}
 
@@ -89,6 +100,9 @@ def start_listen(*, binding=None) -> dict:
     if not trusted_session(binding) or binding.get('system_audio_consent') is not True:
         return {'status': 'blocked', 'hear': False, 'note': 'Для звука выбери занятие и отдельно разреши запись звука приложения.'}
     found = sound_status()
+    if _audio_source() == 'blackhole-output' and binding.get('computer_output_consent') is not True:
+        return {**found, 'status': 'blocked', 'hear': False,
+                'note': 'Отдельно разреши запись всего звука компьютера и временное переключение выхода. Запись не началась.'}
     if found["source"] != _audio_source():
         return found
     from uchenik.voice.model import model_ready

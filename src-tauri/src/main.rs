@@ -18,6 +18,12 @@ static CORE_ENDED: AtomicBool = AtomicBool::new(true);
 static CORE_EXIT_CLEAN: AtomicBool = AtomicBool::new(false);
 static CORE_INSTANCE: OnceLock<String> = OnceLock::new();
 static DATA_HOME: OnceLock<std::path::PathBuf> = OnceLock::new();
+#[cfg(target_os = "macos")]
+static MAC_STARTUP_DONE: AtomicBool = AtomicBool::new(false);
+#[cfg(target_os = "macos")]
+static MAC_STARTUP_FAILED: AtomicBool = AtomicBool::new(false);
+#[cfg(target_os = "macos")]
+static MAC_STARTUP_CANCEL: AtomicBool = AtomicBool::new(false);
 
 struct FloatPlace {
     x: f64,
@@ -375,7 +381,7 @@ fn bind_owned_server(health: &serde_json::Value, port: u16) -> Result<(), std::i
     owned_process::pin_server(pid, &std::env::current_exe()?.with_file_name("uchenik-core.exe"))
 }
 
-fn ensure_core(app: &tauri::App) -> Result<(), std::io::Error> {
+fn ensure_core(app: &tauri::AppHandle) -> Result<(), std::io::Error> {
     let port = 8765u16;
     if let Some(health) = health_of(port, &read_token("human")) {
         if version_matches(&health) && health.get("role").and_then(|item| item.as_str()) == Some("human") {
@@ -399,7 +405,10 @@ fn ensure_core(app: &tauri::App) -> Result<(), std::io::Error> {
         .env("no_proxy", "*")
         .env("UCHENIK_PORT", port.to_string());
     CORE_ENDED.store(false, Ordering::SeqCst);
-    let (mut events, child) = command.spawn().map_err(|err| std::io::Error::other(err.to_string()))?;
+    let (mut events, child) = command.spawn().map_err(|err| {
+        CORE_ENDED.store(true, Ordering::SeqCst);
+        std::io::Error::other(err.to_string())
+    })?;
     #[cfg(windows)]
     if let Err(error) = owned_process::pin_wrapper(child.pid()) {
         let _ = child.kill();
@@ -424,7 +433,12 @@ fn ensure_core(app: &tauri::App) -> Result<(), std::io::Error> {
         }
     });
     let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(60) {
+    let timeout = if cfg!(target_os = "macos") { 120 } else { 60 };
+    while start.elapsed() < Duration::from_secs(timeout) {
+        #[cfg(target_os = "macos")]
+        if MAC_STARTUP_CANCEL.load(Ordering::SeqCst) || CORE_ENDED.load(Ordering::SeqCst) {
+            break;
+        }
         if let Some(health) = health_of(port, &read_token("human")) {
             if version_matches(&health) && health.get("role").and_then(|item| item.as_str()) == Some("human") {
                 #[cfg(windows)]
@@ -537,6 +551,22 @@ fn finish_application(app: &tauri::AppHandle, restart: bool) {
     let app = app.clone();
     // Не блокировать UI и не убивать ядро через 200 мс: media cleanup может ждать worker.
     thread::spawn(move || {
+        #[cfg(target_os = "macos")]
+        {
+            MAC_STARTUP_CANCEL.store(true, Ordering::SeqCst);
+            while !MAC_STARTUP_DONE.load(Ordering::SeqCst) {
+                thread::sleep(Duration::from_millis(40));
+            }
+            if MAC_STARTUP_FAILED.load(Ordering::SeqCst) {
+                // Только наш не запустившийся sidecar. К чужому HTTP не обращаемся.
+                if let Some(child) = CORE_CHILD.lock().expect("core child").take() {
+                    let _ = child.kill();
+                }
+                QUITTING.store(true, Ordering::SeqCst);
+                app.exit(0);
+                return;
+            }
+        }
         let port = CORE_PORT.load(Ordering::SeqCst);
         let token = read_token("human");
         let has_child = CORE_CHILD.lock().expect("core child").is_some();
@@ -693,7 +723,7 @@ fn fit_work_area(app: &tauri::App) {
     let _ = window.set_size(tauri::Size::Logical(tauri::LogicalSize { width, height }));
 }
 
-fn open_start_page(app: &tauri::App) {
+fn open_start_page(app: &tauri::AppHandle) {
     let Ok(page) = std::env::var("UCHENIK_START_PAGE") else {
         return;
     };
@@ -719,8 +749,42 @@ fn open_start_page(app: &tauri::App) {
     }
     apply_shot_size(&window, &page);
     if page == "float" {
-        show_float(app.handle());
+        show_float(app);
     }
+}
+
+#[tauri::command]
+fn mac_startup_state() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        if MAC_STARTUP_FAILED.load(Ordering::SeqCst) { return "failed"; }
+        if MAC_STARTUP_DONE.load(Ordering::SeqCst) { return "ready"; }
+    }
+    "starting"
+}
+
+#[tauri::command]
+fn close_startup(app: tauri::AppHandle) {
+    explicit_exit(&app);
+}
+
+#[cfg(target_os = "macos")]
+fn start_mac_core(app: tauri::AppHandle) {
+    thread::spawn(move || {
+        let result = ensure_core(&app);
+        MAC_STARTUP_FAILED.store(result.is_err(), Ordering::SeqCst);
+        MAC_STARTUP_DONE.store(true, Ordering::SeqCst);
+        if result.is_ok() && !MAC_STARTUP_CANCEL.load(Ordering::SeqCst) {
+            let navigate = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if let Some(window) = navigate.get_webview_window("main") {
+                    if let Ok(url) = core_origin().parse() { let _ = window.navigate(url); }
+                }
+                open_start_page(&navigate);
+            });
+        }
+        // Сырой stderr/личные пути в WebView не передаются. Статус опрашивает локальная страница.
+    });
 }
 
 fn main() {
@@ -760,15 +824,21 @@ fn main() {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == "main" && !QUITTING.load(Ordering::SeqCst) {
                     api.prevent_close();
+                    #[cfg(target_os = "macos")]
+                    if !MAC_STARTUP_DONE.load(Ordering::SeqCst) || MAC_STARTUP_FAILED.load(Ordering::SeqCst) {
+                        explicit_exit(window.app_handle());
+                        return;
+                    }
                     let _ = window.hide();
                 }
             }
         })
-        .invoke_handler(tauri::generate_handler![pick_folder, pick_import, session_token, open_float, float_compact, float_restore, restart_application])
+        .invoke_handler(tauri::generate_handler![pick_folder, pick_import, session_token, open_float, float_compact, float_restore, restart_application, mac_startup_state, close_startup])
         .setup(|app| {
             install_tray(app.handle())?;
+            #[cfg(not(target_os = "macos"))]
             if !cfg!(debug_assertions) {
-                ensure_core(app)?;
+                ensure_core(app.handle())?;
                 if let Some(window) = app.get_webview_window("main") {
                     if let Ok(url) = core_origin().parse() {
                         let _ = window.navigate(url);
@@ -776,9 +846,18 @@ fn main() {
                 }
             }
             fit_work_area(app);
-            open_start_page(app);
+            #[cfg(not(target_os = "macos"))]
+            open_start_page(app.handle());
             #[cfg(target_os = "macos")]
-            install_russian_menu(app.handle())?;
+            {
+                install_russian_menu(app.handle())?;
+                if cfg!(debug_assertions) {
+                    MAC_STARTUP_DONE.store(true, Ordering::SeqCst);
+                    open_start_page(app.handle());
+                } else {
+                    start_mac_core(app.handle().clone());
+                }
+            }
             Ok(())
         })
         .build(tauri::generate_context!())

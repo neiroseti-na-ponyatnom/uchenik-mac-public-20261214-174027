@@ -3128,13 +3128,31 @@ document.getElementById("webinar-start").onclick = async () => {
     const lesson = document.getElementById("webinar-lesson").value;
     const windowId = document.getElementById("capture-source").value;
     if (!source || !lesson || !windowId) throw new Error("Выбери источник, урок из его описи и окно занятия. Разрешение на запись задаётся отдельно в источнике.");
-    const audioConsent = (await window.confirm("Записать звук приложения выбранного окна? В браузере могут записаться другие вкладки этого же приложения. Это не изолированный голос преподавателя. Микрофон диалога работает отдельно.")) === true;
+    const audioStateResponse = await api('/v1/webinar');
+    const audioState = audioStateResponse.data || audioStateResponse;
+    if (audioState.install_required) {
+      const box = document.getElementById('webinar-sound');
+      box.replaceChildren(document.createTextNode(audioState.note + ' '));
+      const install = document.createElement('a');
+      install.href = 'https://existential.audio/blackhole/';
+      install.target = '_blank';
+      install.rel = 'noopener noreferrer';
+      install.textContent = 'Установить BlackHole 2ch';
+      box.append(install);
+      statusBox.textContent = 'Для записи звука сначала установи BlackHole 2ch и открой Ученика заново.';
+      return;
+    }
+    const outputAudio = audioState.computer_output_consent_required === true;
+    const audioConsent = (await window.confirm(outputAudio
+      ? audioState.label + ' Разрешить запись и временное переключение выхода?'
+      : 'Записать звук приложения выбранного окна? В браузере могут записаться другие вкладки этого же приложения. Это не изолированный голос преподавателя. Микрофон диалога работает отдельно.')) === true;
     if (document.getElementById("webinar-course").value !== source ||
         document.getElementById("webinar-lesson").value !== lesson ||
         document.getElementById("capture-source").value !== windowId) throw new Error("Выбор изменился. Проверь урок и окно, затем начни ещё раз.");
     const response = await api("/v1/sessions/start", {
       method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({source_id: source, lesson_id: lesson, window_id: windowId, system_audio_consent: audioConsent}),
+      body: JSON.stringify({source_id: source, lesson_id: lesson, window_id: windowId,
+        system_audio_consent: audioConsent, computer_output_consent: outputAudio && audioConsent}),
     });
     const data = response.data || {};
     if (data.context_id) {

@@ -1,0 +1,69 @@
+name: mac12-native-preflight
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compatibility:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            arch: arm64
+          - os: macos-15-intel
+            arch: x86_64
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '12.0'
+      PYTHONDONTWRITEBYTECODE: '1'
+      OPENTELE_NO_FETCH: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Mac-only dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = '${{ matrix.arch }}'
+          python -m venv native-env
+          native-env/bin/python probes/install-mac-dependencies.py
+      - name: Audit installed binary dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p mac-evidence
+          site="$(native-env/bin/python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
+          native-env/bin/python probes/mac-binary-audit.py "$site" mac-evidence/dependencies.json --strict
+      - name: Compile CoreAudio helper
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcrun clang++ -std=c++17 -fobjc-arc -mmacosx-version-min=12.0 -O2 \
+            platform/macos/legacy/main.mm -framework Foundation -framework AVFAudio \
+            -framework CoreAudio -framework AudioUnit -o platform/macos/legacy/uchenik-mac-legacy
+          platform/macos/legacy/uchenik-mac-legacy status > mac-evidence/audio-status.json
+          python probes/mac-binary-audit.py platform/macos/legacy mac-evidence/coreaudio-binary.json --strict
+      - name: Compile guarded ScreenCaptureKit bridge
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          selected="$(find /Applications -maxdepth 1 -name 'Xcode_26*.app' | sort -V | tail -1)"
+          test -n "$selected"
+          export DEVELOPER_DIR="$selected/Contents/Developer"
+          python probes/patch-mac-capture.py
+          export RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=/src --remap-path-prefix=$HOME/.cargo=/cargo"
+          cargo build --release --manifest-path platform/macos/capture/Cargo.toml
+          python probes/mac-binary-audit.py platform/macos/capture/target/release mac-evidence/capture-binary.json --strict
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac12-preflight-${{ matrix.arch }}
+          path: mac-evidence/
+          retention-days: 7

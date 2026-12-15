@@ -122,8 +122,10 @@ def receive_process(api, binding, native, pending, done, errors, offset, capture
             return
         if owner._selected_process(binding) != native or identity(native) != native:
             raise OSError('Выбранное приложение изменилось.')
-        child = subprocess.Popen([str(helper_path()), 'audio', json.dumps(native, ensure_ascii=False, sort_keys=True)],
-                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        from uchenik.mac_audio import uses_blackhole, audio_args
+        args = (audio_args(binding) if uses_blackhole() else
+                [str(helper_path()), 'audio', json.dumps(native, ensure_ascii=False, sort_keys=True)])
+        child = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         selector.register(child.stdout, selectors.EVENT_READ)
         while True:
             now = time.monotonic()

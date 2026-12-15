@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ученик — запуск</title>
+<style>
+:root { color-scheme: light dark; font: 18px/1.6 -apple-system, sans-serif; }
+body { max-width: 650px; margin: 16vh auto; padding: 24px; }
+h1 { font-size: 28px; line-height: 1.25; }
+button { font: inherit; padding: 10px 20px; cursor: pointer; }
+p { opacity: .85; }
+</style>
+<main aria-live="polite">
+<h1 id="heading">Ученик запускается</h1>
+<p id="message">Загружаю внутреннюю часть приложения. На старом Mac это может занять до двух минут.</p>
+<button id="close" type="button">Закрыть Ученика</button>
+</main>
+<script>
+const invoke = (...args) => window.__TAURI__.core.invoke(...args);
+document.getElementById('close').onclick = () => invoke('close_startup');
+async function check() {
+  try {
+    if (await invoke('mac_startup_state') === 'failed') {
+      document.getElementById('heading').textContent = 'Не удалось запустить Ученика';
+      document.getElementById('message').textContent = 'Внутренняя часть приложения не запустилась. Закрой Ученика и открой заново. Если ошибка повторится, передай журнал запуска в поддержку.';
+      return;
+    }
+  } catch (_) {
+    document.getElementById('heading').textContent = 'Не удалось проверить запуск';
+    document.getElementById('message').textContent = 'Закрой Ученика через меню «Ученик → Выход» и открой заново.';
+    return;
+  }
+  setTimeout(check, 250);
+}
+check();
+</script>
+</html>

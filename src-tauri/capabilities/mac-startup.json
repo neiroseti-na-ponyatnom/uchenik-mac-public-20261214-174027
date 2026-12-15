@@ -1,0 +1,7 @@
+{
+  "identifier": "mac-startup",
+  "description": "Локальный экран запуска Mac, не страница ядра и не внешние сайты",
+  "windows": ["main"],
+  "local": true,
+  "permissions": ["allow-mac-startup"]
+}

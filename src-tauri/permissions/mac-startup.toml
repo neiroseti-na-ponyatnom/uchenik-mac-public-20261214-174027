@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-mac-startup"
+description = "Состояние запуска и выход из локального окна запуска Mac; без доступа к ключам"
+commands.allow = ["mac_startup_state", "close_startup"]

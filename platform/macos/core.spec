@@ -7,7 +7,8 @@ sys.path.insert(0, str(root/'core'))
 datas = [(str(root/'ui'), 'ui'), (str(root/'program'), 'program'),
          (str(root/'program'), 'uchenik/cards'), (str(root/'vendor/shtirlits'), 'shtirlits'),
          (str(root/'licenses'), 'licenses'), (str(root/'models'), 'models')]
-binaries = [(str(root/'platform/macos/capture/target/release/uchenik-mac-capture'), 'macos')]
+binaries = [(str(root/'platform/macos/capture/target/release/uchenik-mac-capture'), 'macos'),
+            (str(root/'platform/macos/legacy/uchenik-mac-legacy'), 'macos')]
 hiddenimports = collect_submodules('uchenik') + ['mcp.client.stdio', 'mcp.client.session', 'mcp.server.fastmcp',
     'mcp.server.stdio', 'tzdata', 'keyring.backends.macOS', 'opentele2.td', 'opentele2.tl', 'opentele2.api']
 for module in ('anthropic', 'pypdf', 'docx', 'openpyxl', 'pptx', 'sherpa_onnx', 'av', 'playwright',
@@ -20,5 +21,6 @@ a = Analysis([str(root/'core/launch.py')], pathex=[str(root/'core')],
 a.datas = [entry for entry in a.datas if not (entry[0].replace('\\','/').startswith('av-')
            and '.dist-info/licenses/__pycache__/' in entry[0].replace('\\','/'))]
 pyz = PYZ(a.pure)
-exe = EXE(pyz, a.scripts, a.binaries, a.datas, [], name='uchenik-core',
+exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name='uchenik-core',
           debug=False, strip=False, upx=False, console=True, codesign_identity=None)
+coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name='uchenik-core')

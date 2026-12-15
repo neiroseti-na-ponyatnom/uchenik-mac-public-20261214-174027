@@ -128,7 +128,7 @@ def trusted_session(binding, *, check_window: bool = True) -> bool:
 
 def start_session(db, payload: dict, actor: str) -> dict:
     human_only(actor)
-    only(payload, {'source_id', 'lesson_id', 'window_id', 'system_audio_consent'})
+    only(payload, {'source_id', 'lesson_id', 'window_id', 'system_audio_consent', 'computer_output_consent'})
     return _start_session(db, payload)
 
 
@@ -160,7 +160,8 @@ def _start_session(db, payload: dict, *, schedule=None) -> dict:
                   'context_id': session_id, 'origin': source['origin'], 'rights_id': rights['id'],
                   'window_id': selected, 'native_sha256': hashlib.sha256(json.dumps(native, sort_keys=True).encode()).hexdigest(),
                   'title': lesson['title'], 'started_utc': now(),
-                  'system_audio_consent': payload.get('system_audio_consent') is True}
+                  'system_audio_consent': payload.get('system_audio_consent') is True,
+                  'computer_output_consent': payload.get('computer_output_consent') is True}
         if schedule is not None:
             record.update(schedule_id=schedule['schedule_id'], authorization_id=schedule['authorization_id'],
                           understanding_consent=schedule['understanding_consent'])
