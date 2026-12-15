@@ -18,6 +18,7 @@ def fixture():
     # Только тестовый sidecar в отдельной подписанной копии app.
     mode = os.environ['UCHENIK_STARTUP_CASE']
     Path(os.environ['UCHENIK_HOME'], 'fixture-started').write_text('started')
+    Path(os.environ['UCHENIK_HOME'], 'fixture-pid').write_text(str(os.getpid()))
     if mode == 'early-exit':
         return
     time.sleep(75 if mode == 'late-ready' else 0)
@@ -56,11 +57,24 @@ core.rename(core.with_name('uchenik-core-production'))
 launcher = folder / 'fixture.c'
 launcher.write_text('''#include <unistd.h>
 #include <stdlib.h>
+#include <stdio.h>
+#include <errno.h>
+static void record(const char *state, int error) {
+ const char *home = getenv("UCHENIK_HOME");
+ if (!home) return;
+ char path[4096];
+ snprintf(path, sizeof(path), "%s/launcher-state", home);
+ FILE *out = fopen(path, "w");
+ if (out) { fprintf(out, "%s %d", state, error); fclose(out); }
+}
 int main(void) {
  const char *python = getenv("UCHENIK_TEST_PYTHON");
  const char *script = getenv("UCHENIK_TEST_FIXTURE");
- if (!python || !script) return 2;
- execl(python, python, script, "--fixture", (char *)0);
+ record("entered", 0);
+ if (!python || !script) { record("missing-test-env", 0); return 2; }
+ record("before-exec", 0);
+ execl(python, python, "-I", script, "--fixture", (char *)0);
+ record("exec-failed", errno);
  return 2;
 }
 ''')
@@ -70,6 +84,22 @@ subprocess.run(['codesign', '--force', '--sign', '-', '--timestamp=none', str(ap
 report = {'status': 'FAIL', 'isolated_copy': True, 'cases': []}
 
 
+def test_environment(home, mode):
+    env = {key: value for key, value in os.environ.items()
+           if not (key.endswith('API_KEY') or key in {'GH_TOKEN', 'GITHUB_TOKEN', 'ANTHROPIC_AUTH_TOKEN'})}
+    env.update(UCHENIK_HOME=str(home), UCHENIK_VAULT='memory', UCHENIK_MAC_DIAGNOSTICS='1',
+               UCHENIK_STARTUP_CASE=mode, UCHENIK_TEST_PYTHON=sys.executable,
+               UCHENIK_TEST_FIXTURE=str(Path(__file__).resolve()))
+    return env
+
+
+def fixture_diagnostics(home):
+    state = home / 'launcher-state'
+    return {'launcher_state': state.read_text() if state.exists() else 'NOT_ENTERED',
+            'fixture_started': (home / 'fixture-started').exists()}
+
+
+
 def ax_close():
     # Штатное закрытие окна, а не kill или обход TCC.
     return subprocess.run(['osascript', '-e', 'tell application "System Events" to tell process "uchenik" to click button 1 of window 1'],
@@ -77,6 +107,16 @@ def ax_close():
 
 
 try:
+    report['launcher_executable'] = os.access(core, os.X_OK)
+    signature = subprocess.run(['codesign', '--verify', '--deep', '--strict', str(app)], capture_output=True)
+    report['isolated_signature_valid'] = signature.returncode == 0
+    assert report['launcher_executable'] and report['isolated_signature_valid'], 'Некорректная тестовая копия'
+    control_home = folder / 'launcher-control'
+    control_home.mkdir()
+    control = subprocess.run([str(core)], env=test_environment(control_home, 'early-exit'),
+                             capture_output=True, timeout=15)
+    report['launcher_control'] = dict(fixture_diagnostics(control_home), exit_code=control.returncode)
+    assert control.returncode == 0 and report['launcher_control']['fixture_started'], 'Прямой запуск fixture не работает'
     for mode in ('late-ready', 'timeout', 'early-exit', 'missing-sidecar', 'wrong-version', 'foreign-port', 'close-starting'):
         with socket.socket() as sock:
             assert sock.connect_ex(('127.0.0.1', 8765)) != 0, 'Порт занят до изолированной проверки'
@@ -84,11 +124,7 @@ try:
         report['cases'].append(case)
         home = folder / mode
         home.mkdir()
-        env = {key: value for key, value in os.environ.items()
-               if not (key.endswith('API_KEY') or key in {'GH_TOKEN', 'GITHUB_TOKEN', 'ANTHROPIC_AUTH_TOKEN'})}
-        env.update(UCHENIK_HOME=str(home), UCHENIK_VAULT='memory', UCHENIK_MAC_DIAGNOSTICS='1',
-                   UCHENIK_STARTUP_CASE=mode, UCHENIK_TEST_PYTHON=sys.executable,
-                   UCHENIK_TEST_FIXTURE=str(Path(__file__).resolve()))
+        env = test_environment(home, mode)
         foreign = None
         child = None
         if mode == 'missing-sidecar':
@@ -130,6 +166,11 @@ try:
                         raise AssertionError('Не получено состояние старта')
                     state, elapsed = match.group(1), float(match.group(2))
                     case.update(startup_state=state, startup_seconds=elapsed)
+                    case.update(fixture_diagnostics(home))
+                    # Снимок сохраняется до assertion, в том числе при отказе.
+                    image = output / (mode + '-state.png')
+                    subprocess.run(['/usr/sbin/screencapture', '-x', str(image)], check=True, timeout=15)
+                    case['state_screenshot'] = image.name
                     assert state == ('ready' if mode == 'late-ready' else 'failed')
                     if mode == 'late-ready':
                         assert 60 < elapsed < 120
@@ -152,6 +193,7 @@ try:
                             pass
                 case['status'] = 'PASS'
         finally:
+            case.update(fixture_diagnostics(home))
             if mode == 'late-ready':
                 try:
                     with urllib.request.urlopen('http://127.0.0.1:8765/health', timeout=2) as response:

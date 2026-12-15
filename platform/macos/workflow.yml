@@ -1,8 +1,14 @@
 name: mac-build-and-verify
 on:
   workflow_dispatch:
+    inputs:
+      package_run_id:
+        description: 'Existing package run to verify without rebuilding'
+        required: false
+        type: string
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: mac-${{ github.ref }}
   cancel-in-progress: false
@@ -14,6 +20,7 @@ env:
   MACOSX_DEPLOYMENT_TARGET: '12.0'
 jobs:
   build:
+    if: ${{ !inputs.package_run_id }}
     name: build-${{ matrix.target }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 50
@@ -127,8 +134,9 @@ jobs:
   verify:
     name: verify-${{ matrix.target }}
     needs: build
+    if: ${{ always() && (needs.build.result == 'success' || inputs.package_run_id != '') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -146,6 +154,33 @@ jobs:
         with:
           name: mac-package-${{ matrix.target }}
           path: downloaded
+          run-id: ${{ inputs.package_run_id || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Verify unchanged source package
+        shell: bash
+        env:
+          PACKAGE_RUN_ID: ${{ inputs.package_run_id }}
+          PACKAGE_TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          python - <<'PYTHON'
+          from pathlib import Path
+          import hashlib, json, os
+          packages = list(Path('downloaded').glob('*.dmg'))
+          assert len(packages) == 1
+          package = packages[0]
+          digest = hashlib.file_digest(package.open('rb'), 'sha256').hexdigest()
+          source_run = os.environ['PACKAGE_RUN_ID']
+          if source_run:
+              assert source_run == '49590147894', 'Unapproved package source'
+              expected = {'aarch64-apple-darwin': ('39d6cb9e2f4b1f832cb6cb2c0d7838bfa943db837b3038a860c4c5eaad3e556c', 381153147),
+                          'x86_64-apple-darwin': ('2ccdbdcdde211123f9650b02dc2f9726ea284e9cfe0f557418c2d724b2903e7c', 397850617)}
+              assert (digest, package.stat().st_size) == expected[os.environ['PACKAGE_TARGET']]
+          else:
+              assert digest == Path('downloaded/SHA256SUMS').read_text().split()[0]
+          Path('mac-evidence').mkdir(exist_ok=True)
+          Path('mac-evidence/package-source.json').write_text(json.dumps({'source_run': source_run or 'current', 'sha256': digest, 'bytes': package.stat().st_size}))
+          PYTHON
       - name: Install acceptance archive reader
         run: python -m pip install pyinstaller==6.22.3
       - name: Install and launch on a fresh native Mac
