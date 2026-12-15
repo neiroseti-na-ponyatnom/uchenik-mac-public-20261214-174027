@@ -165,7 +165,9 @@ try:
                     assert child.wait(timeout=15) == 0
                     assert time.monotonic() - started < 25
                 else:
-                    deadline = started + (150 if mode in {'timeout', 'wrong-version'} else 110)
+                    # Наблюдаем весь 120-секундный предел приложения с запасом.
+                    # Запас не меняет ниже критерий late-ready: elapsed < 120.
+                    deadline = started + 150
                     while time.monotonic() < deadline:
                         assert child.poll() is None, 'Оболочка завершилась вместо окна'
                         content = log_path.read_text(encoding='utf-8', errors='replace')
