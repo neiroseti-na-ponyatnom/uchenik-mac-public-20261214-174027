@@ -34,6 +34,8 @@ if __name__ == '__main__':
         core = app / 'Contents/MacOS/uchenik-core'
         internal = core.parent / '_internal'
         assert core.is_file() and internal.is_dir(), 'Не onedir layout'
+        assert internal.is_symlink() and os.readlink(internal) == '../Frameworks'
+        assert internal.resolve() == (app / 'Contents/Frameworks').resolve()
         assert (internal / 'macos/uchenik-mac-legacy').is_file()
         assert (internal / 'macos/uchenik-mac-capture').is_file()
         assert not any('blackhole' in path.name.lower() and path.suffix in {'.pkg', '.driver'}

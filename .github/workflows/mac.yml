@@ -21,7 +21,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14
+          - os: macos-15
             target: aarch64-apple-darwin
             arch: arm64
           - os: macos-15-intel
@@ -69,11 +69,12 @@ jobs:
         run: |
           set -euo pipefail
           python probes/prepare-mac.py
-          python probes/sign-mac-core.py dist/uchenik-core
-          python probes/mac-binary-audit.py dist/uchenik-core mac-evidence/frozen-binaries.json --strict --signed --arch=${{ matrix.arch }}
-          test -d dist/uchenik-core/_internal
+          python probes/sign-mac-core.py dist/uchenik-core-runtime.app
+          python probes/mac-binary-audit.py dist/uchenik-core-runtime.app mac-evidence/frozen-binaries.json --strict --signed --arch=${{ matrix.arch }}
+          test -d dist/uchenik-core-runtime.app/Contents/Frameworks
+          test -L dist/macos-layout/MacOS/_internal
           mkdir -p src-tauri/binaries
-          cp dist/uchenik-core/uchenik-core src-tauri/binaries/uchenik-core-${{ matrix.target }}
+          cp dist/uchenik-core-runtime.app/Contents/MacOS/uchenik-core src-tauri/binaries/uchenik-core-${{ matrix.target }}
           chmod +x src-tauri/binaries/uchenik-core-${{ matrix.target }}
       - name: Build application and disk image
         shell: bash
@@ -112,7 +113,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14
+          - os: macos-15
             target: aarch64-apple-darwin
           - os: macos-15-intel
             target: x86_64-apple-darwin

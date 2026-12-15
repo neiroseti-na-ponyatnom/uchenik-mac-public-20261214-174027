@@ -6,7 +6,8 @@ import sys
 root = Path(sys.argv[1]).resolve()
 # В ARM-wheel NumPy остался RPATH компилятора. Зависимая libgfortran
 # уже лежит рядом; меняется только путь поиска до подписи, не minOS.
-openblas = root / '_internal/numpy/.dylibs/libopenblas64_.0.dylib'
+internal = root / 'Contents/Frameworks' if root.suffix == '.app' else root / '_internal'
+openblas = internal / 'numpy/.dylibs/libopenblas64_.0.dylib'
 old_rpath = '/opt/gfortran-darwin-arm64-cross/lib/gcc/arm64-apple-darwin20.0.0/11.3.0'
 if openblas.is_file():
     commands = subprocess.check_output(['otool', '-l', str(openblas)], text=True)

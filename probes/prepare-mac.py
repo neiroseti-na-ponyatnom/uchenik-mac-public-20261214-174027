@@ -24,7 +24,25 @@ conf['bundle']['macOS']['minimumSystemVersion'] = '12.0'
 conf['bundle']['macOS']['signingIdentity'] = '-'
 # Без Developer ID: штатная ad-hoc подпись, без hardened runtime/library validation.
 conf['bundle']['macOS']['hardenedRuntime'] = False
-conf['bundle']['macOS']['files'] = {'MacOS/_internal/': '../dist/uchenik-core/_internal/'}
+def mac_bundle_files(root):
+    # PyInstaller BUNDLE разделяет код/данные и создаёт перекрёстные ссылки.
+    # В .app bootloader использует Frameworks; _internal остаётся рядом с ядром.
+    staging = root / 'dist/macos-layout/MacOS'
+    staging.mkdir(parents=True, exist_ok=True)
+    link, target = staging / '_internal', '../Frameworks'
+    if link.is_symlink():
+        assert link.readlink() == Path(target), 'Неожиданная ссылка сборки'
+    else:
+        assert not link.exists(), 'Путь сборки уже занят'
+        link.symlink_to(target, target_is_directory=True)
+    return {
+        'MacOS/': '../dist/macos-layout/MacOS/',
+        'Frameworks/': '../dist/uchenik-core-runtime.app/Contents/Frameworks/',
+        'Resources/': '../dist/uchenik-core-runtime.app/Contents/Resources/',
+    }
+
+
+conf['bundle']['macOS']['files'] = mac_bundle_files(root)
 for window in conf['app']['windows']:
     if window['label'] == 'main':
         window['url'] = 'mac-startup.html'

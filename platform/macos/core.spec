@@ -42,3 +42,7 @@ pyz = PYZ(a.pure)
 exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name='uchenik-core',
           debug=False, strip=False, upx=False, console=True, codesign_identity=None)
 coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name='uchenik-core')
+# Штатная раскладка PyInstaller: код в Frameworks, данные в Resources,
+# относительные перекрёстные ссылки и безопасные имена каталогов с точками.
+bundle = BUNDLE(coll, name='uchenik-core-runtime.app', bundle_identifier='app.uchenik.runtime',
+                info_plist={'LSMinimumSystemVersion': '12.0'})
