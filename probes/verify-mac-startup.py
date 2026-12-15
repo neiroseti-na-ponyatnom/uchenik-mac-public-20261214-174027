@@ -27,10 +27,14 @@ def fixture():
         return
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
+            health = self.path == '/health'
             data = (json.dumps({'name': 'uchenik', 'version': '0.1.10' if mode == 'late-ready' else '0.0.0',
-                                'role': 'human', 'instance_id': 'synthetic-startup-test', 'status': 'ok'}).encode()
-                    if self.path == '/health' else '<html><body>Учебная проверка позднего запуска</body></html>'.encode())
-            self.send_response(200); self.send_header('Content-Length', str(len(data))); self.end_headers()
+                                'role': 'human', 'instance_id': 'synthetic-startup-test', 'status': 'ok'}).encode('utf-8')
+                    if health else '<html><head><meta charset="utf-8"></head><body>Учебная проверка позднего запуска</body></html>'.encode('utf-8'))
+            self.send_response(200)
+            self.send_header('Content-Type', ('application/json' if health else 'text/html') + '; charset=utf-8')
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
             self.wfile.write(data)
         def do_POST(self):
             self.send_response(200); self.end_headers()
@@ -116,6 +120,59 @@ def ax_close():
                           capture_output=True, timeout=15).returncode == 0
 
 
+def dismiss_local_network_prompt():
+    # Только штатный отказ в запросе Python о локальной сети, не выдача прав.
+    # Не трогаем TCC, настройки системы или другие запросы разрешений.
+    script = '''
+    tell application "System Events"
+        set dismissed to 0
+        repeat with processName in {"UserNotificationCenter", "NotificationCenter"}
+            if exists process (contents of processName) then
+                tell process (contents of processName)
+                    repeat with dialog in windows
+                        set dialogText to ""
+                        repeat with element in entire contents of dialog
+                            try
+                                if role of element is "AXStaticText" then set dialogText to dialogText & " " & (value of element as text)
+                            end try
+                        end repeat
+                        ignoring case
+                            set matchesPrompt to (dialogText contains "Python") and ((dialogText contains "local network") or (dialogText contains "локальной сети") or (dialogText contains "локальную сеть"))
+                        end ignoring
+                        if matchesPrompt then
+                            set denied to false
+                            repeat with element in entire contents of dialog
+                                try
+                                    if role of element is "AXButton" then
+                                        set label to name of element as text
+                                        if label is in {"Don’t Allow", "Don't Allow", "Не разрешать"} then
+                                            click element
+                                            set denied to true
+                                            set dismissed to dismissed + 1
+                                            exit repeat
+                                        end if
+                                    end if
+                                end try
+                            end repeat
+                            if not denied then error "LOCAL_NETWORK_DENY_UNAVAILABLE"
+                        end if
+                    end repeat
+                end tell
+            end if
+        end repeat
+        return dismissed
+    end tell
+    '''
+    result = subprocess.run(['osascript', '-e', script], capture_output=True, timeout=15)
+    assert result.returncode == 0, 'Не удалось штатно убрать запрос локальной сети'
+    count = int(result.stdout.strip())
+    if count:
+        time.sleep(1)
+        result = subprocess.run(['osascript', '-e', script], capture_output=True, timeout=15)
+        assert result.returncode == 0 and int(result.stdout.strip()) == 0, 'Запрос разрешения остался перед снимком'
+    return {'dismissed': count, 'permission_granted': False}
+
+
 try:
     assert report['launch_path_symlink_count'] == 0, 'Путь тестовой app содержит symlink'
     report['launcher_executable'] = os.access(core, os.X_OK)
@@ -180,6 +237,12 @@ try:
                     state, elapsed = match.group(1), float(match.group(2))
                     case.update(startup_state=state, startup_seconds=elapsed)
                     case.update(fixture_diagnostics(home))
+                    if mode == 'late-ready' and state == 'ready':
+                        with urllib.request.urlopen('http://127.0.0.1:8765/', timeout=5) as response:
+                            case['html_charset'] = response.headers.get_content_charset()
+                            case['html_utf8_text_verified'] = 'Учебная проверка позднего запуска' in response.read().decode('utf-8')
+                        assert case['html_charset'] == 'utf-8' and case['html_utf8_text_verified'], 'Неверная кодировка тестовой страницы'
+                    case['prompt_before_state_screenshot'] = dismiss_local_network_prompt()
                     # Снимок сохраняется до assertion, в том числе при отказе.
                     image = output / (mode + '-state.png')
                     subprocess.run(['/usr/sbin/screencapture', '-x', str(image)], check=True, timeout=15)
@@ -192,6 +255,7 @@ try:
                     time.sleep(2)  # Дать локальной странице прочитать состояние.
                     assert child.poll() is None, 'Окно не осталось живым'
                     image = output / (mode + '.png')
+                    case['prompt_before_screenshot'] = dismiss_local_network_prompt()
                     subprocess.run(['/usr/sbin/screencapture', '-x', str(image)], check=True, timeout=15)
                     case['screenshot'] = image.name
                     case['visual_review'] = 'NOT_RUN: нужен просмотр снимка'

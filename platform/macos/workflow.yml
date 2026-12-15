@@ -184,6 +184,7 @@ jobs:
       - name: Install acceptance archive reader
         run: python -m pip install pyinstaller==6.22.3
       - name: Install and launch on a fresh native Mac
+        id: native
         shell: bash
         run: |
           set -euo pipefail
@@ -203,6 +204,8 @@ jobs:
           set -euo pipefail
           python probes/verify-mac-startup.py /Applications/Ученик.app mac-evidence/startup
       - name: Install external official BlackHole package for CI only
+        id: blackhole
+        if: ${{ !cancelled() && steps.native.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -210,15 +213,29 @@ jobs:
           curl --fail --location --retry 2 https://existential.audio/downloads/BlackHole2ch-0.7.1.pkg -o "$pkg"
           echo '57b540f27a3e29c37e310e01bee0fdfab76733087e47f997ef9dccf851400dcf  '"$pkg" | shasum -a 256 -c -
           pkgutil --check-signature "$pkg" > mac-evidence/blackhole-package-signature.txt
-          sudo installer -pkg "$pkg" -target /
-          for attempt in {1..30}; do
-            if /Applications/Ученик.app/Contents/MacOS/_internal/macos/uchenik-mac-legacy status | python -c 'import json,sys; sys.exit(0 if json.load(sys.stdin)["blackhole_installed"] else 1)'; then
-              exit 0
-            fi
-            sleep 1
-          done
-          exit 1
+          sudo installer -pkg "$pkg" -target / > mac-evidence/blackhole-install.txt 2>&1
+          # Перезапускаем только службу звука на одноразовом hosted runner.
+          set +e
+          sudo killall coreaudiod > mac-evidence/coreaudiod-restart.txt 2>&1
+          restart_rc=$?
+          set -e
+          printf '%s\n' "$restart_rc" > mac-evidence/coreaudiod-restart.exit-code.txt
+          sleep 8
+          set +e
+          system_profiler SPAudioDataType > mac-evidence/audio-devices.txt 2> mac-evidence/audio-devices.stderr.txt
+          profiler_rc=$?
+          /Applications/Ученик.app/Contents/MacOS/_internal/macos/uchenik-mac-legacy status > mac-evidence/blackhole-status.json 2> mac-evidence/blackhole-status.stderr.txt
+          status_rc=$?
+          set -e
+          printf '%s\n' "$profiler_rc" > mac-evidence/audio-devices.exit-code.txt
+          printf '%s\n' "$status_rc" > mac-evidence/blackhole-status.exit-code.txt
+          test "$restart_rc" = 0
+          test "$profiler_rc" = 0
+          test "$status_rc" = 0
+          grep -F 'BlackHole 2ch' mac-evidence/audio-devices.txt
+          python -c 'import json; assert json.load(open("mac-evidence/blackhole-status.json"))["blackhole_installed"] is True'
       - name: Play WAV through real BlackHole route and frozen production VAD-ASR
+        if: ${{ !cancelled() && steps.blackhole.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
