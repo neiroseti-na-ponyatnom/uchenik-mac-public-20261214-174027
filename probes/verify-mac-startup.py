@@ -56,124 +56,180 @@ def canonical_test_folder(folder):
     return folder.resolve(strict=True)
 
 
-def scan_permission_prompts(allow_microphone=False):
-    # Все процессы, а не предположение о владельце системного окна.
-    # В stdout только тип известного запроса/кнопки, без текста чужих окон.
-    script = r'''
-    tell application "System Events"
-        set rows to ""
-        set completeScan to true
-        set processesScanned to 0
-        set windowsScanned to 0
-        repeat with proc in every application process
-            try
-                set processName to name of proc as text
-                set processPID to unix id of proc as text
-                set processWindows to windows of proc
-                set processesScanned to processesScanned + 1
-                repeat with dialog in processWindows
-                    set windowsScanned to windowsScanned + 1
-                    set dialogText to ""
-                    set buttonsFound to {}
-                    set denyButton to missing value
-                    set allowButton to missing value
-                    set elementsFound to entire contents of dialog
-                    repeat with element in elementsFound
-                        set elementRole to role of element as text
-                        if elementRole is "AXStaticText" then
-                            try
-                                set dialogText to dialogText & " " & (value of element as text)
-                            on error number errorCode
-                                set completeScan to false
-                                set rows to rows & "error" & tab & (errorCode as text) & linefeed
-                            end try
-                        else if elementRole is "AXButton" then
-                            set buttonName to ""
-                            try
-                                set buttonName to name of element as text
-                            on error number errorCode
-                                set completeScan to false
-                                set rows to rows & "error" & tab & (errorCode as text) & linefeed
-                            end try
-                            if buttonName is in {"Don’t Allow", "Don't Allow", "Не разрешать"} then set denyButton to element
-                            if buttonName is in {"Allow", "Разрешить", "OK", "ОК"} then set allowButton to element
-                        end if
-                    end repeat
-                    set promptKind to "none"
-                    ignoring case
-                        set localNetwork to ((dialogText contains "local network") or (dialogText contains "локальной сети") or (dialogText contains "локальную сеть"))
-                        set microphonePrompt to ((dialogText contains "microphone") or (dialogText contains "микрофон"))
-                        set pythonClient to dialogText contains "Python"
-                        set audioTestClient to ((dialogText contains "ffmpeg") or (dialogText contains "uchenik-mac-legacy") or (dialogText contains "Ученик"))
-                    end ignoring
-                    if denyButton is not missing value then set promptKind to "unknown_permission"
-                    if localNetwork then set promptKind to "local_network"
-                    if microphonePrompt then set promptKind to "microphone"
-                    if promptKind is not "none" then
-                        set actionTaken to "none"
-                        if localNetwork and pythonClient and denyButton is not missing value then
-                            click denyButton
-                            set actionTaken to "denied"
-                        else if microphonePrompt and audioTestClient and allowButton is not missing value and ALLOW_MICROPHONE then
-                            click allowButton
-                            set actionTaken to "granted"
-                        end if
-                        set rows to rows & "prompt" & tab & processName & tab & processPID & tab & promptKind & tab & actionTaken & linefeed
-                    end if
-                end repeat
-            on error number errorCode
-                set completeScan to false
-                set rows to rows & "error" & tab & (errorCode as text) & linefeed
-            end try
-        end repeat
-        return "scan" & tab & (completeScan as text) & tab & processesScanned & tab & windowsScanned & linefeed & rows
-    end tell
-    '''.replace('ALLOW_MICROPHONE', 'true' if allow_microphone else 'false')
-    done = subprocess.run(['osascript', '-e', script], capture_output=True, timeout=20)
+def permission_scan_script(allow_microphone=False):
+    # Только видимые владельцы CoreGraphics; содержимое окон не выходит из JXA.
+    return r'''function run() {
+    ObjC.import('CoreGraphics');
+    ObjC.import('Foundation');
+    var started = Date.now(), nodes = 0;
+    var r = {scan_complete:false, found:0, dismissed:0, remaining:[],
+        permission_granted:false, processes_scanned:0, windows_scanned:0,
+        prompts:[], errors:[], stage:'window-list'};
+    function failure(code, pid) {
+        r.errors.push({code:code, stage:r.stage, pid:pid || 0});
+    }
+    function budget(depth) {
+        if (++nodes > 900 || depth > 12 || Date.now()-started > 5000)
+            throw {number:'SCAN_LIMIT'};
+    }
+    function walk(item, depth, text, buttons) {
+        budget(depth);
+        var role = item.role();
+        if (role === 'AXStaticText') {
+            var value = item.value();
+            if (typeof value === 'string') text.push(value);
+        } else if (role === 'AXButton') {
+            var name = item.name();
+            if (typeof name === 'string') buttons.push({name:name, item:item});
+        }
+        var children = item.uiElements();
+        for (var i=0; i<children.length; ++i) walk(children[i], depth+1, text, buttons);
+    }
+    try {
+        var snapshot = ObjC.deepUnwrap($.CGWindowListCopyWindowInfo(1 | 16, 0));
+        if (!Array.isArray(snapshot) || !snapshot.length) throw {number:'NO_WINDOW_SNAPSHOT'};
+        var owners = {};
+        snapshot.forEach(function(w) {
+            var rect = w.kCGWindowBounds || {};
+            // Меню, курсор и иконки не являются окнами запросов разрешений.
+            if (w.kCGWindowAlpha === 0 || rect.Width < 100 || rect.Height < 70) return;
+            owners[w.kCGWindowOwnerPID] = w.kCGWindowOwnerName;
+        });
+        var se = Application('System Events');
+        r.stage = 'accessibility';
+        if (!se.UIElementsEnabled()) throw {number:'AX_NOT_AUTHORIZED'};
+        Object.keys(owners).forEach(function(pidText) {
+            var pid = Number(pidText), owner = owners[pidText];
+            try {
+                r.stage = 'owner'; budget(0);
+                var matches = se.applicationProcesses.whose({unixId:pid})();
+                if (matches.length !== 1) throw {number:'OWNER_UNAVAILABLE'};
+                var windows = matches[0].windows();
+                r.processes_scanned++;
+                if (!windows.length) throw {number:'VISIBLE_WINDOW_UNREADABLE'};
+                for (var wi=0; wi<windows.length; ++wi) {
+                    r.stage = 'window';
+                    var texts=[], buttons=[];
+                    walk(windows[wi], 0, texts, buttons);
+                    r.windows_scanned++;
+                    var text=texts.join(' '), lower=text.toLowerCase();
+                    var deny=buttons.filter(function(b) {return ["Don’t Allow", "Don't Allow", 'Не разрешать'].indexOf(b.name)>=0;})[0];
+                    var allow=buttons.filter(function(b) {return ['Allow', 'Разрешить', 'OK', 'ОК'].indexOf(b.name)>=0;})[0];
+                    var network=/local network|локальн[а-яё ]*сет/.test(lower);
+                    var microphone=/microphone|микрофон/.test(lower);
+                    var kind = deny ? 'unknown_permission' : 'none';
+                    if (network && (deny || allow)) kind='local_network';
+                    if (microphone && (deny || allow)) kind='microphone';
+                    if (kind === 'none') continue;
+                    var prompt={owner:owner, pid:pid, kind:kind, action:'none',
+                        buttons:buttons.map(function(b) {return b.name;}).filter(function(n) {
+                            return ["Don’t Allow", "Don't Allow", 'Не разрешать', 'Allow', 'Разрешить', 'OK', 'ОК'].indexOf(n)>=0;
+                        })};
+                    r.stage='click';
+                    if (kind === 'local_network' && /\bpython(?:[0-9.]*)?\b/i.test(text) && deny) {
+                        deny.item.click(); prompt.action='denied'; r.dismissed++;
+                    } else if (kind === 'microphone' && ALLOW_MICROPHONE && allow &&
+                        /(?:\bffmpeg\b|\buchenik-mac-legacy\b|«Ученик»|“Ученик”|"Ученик")/i.test(text)) {
+                        allow.item.click(); prompt.action='granted'; r.permission_granted=true;
+                    }
+                    r.prompts.push(prompt); r.remaining.push(prompt); r.found++;
+                }
+            } catch(e) {failure(e.number || 'AX_FAILED', pid);}
+        });
+        r.scan_complete = r.errors.length === 0;
+    } catch(e) {failure(e.number || 'SCAN_FAILED');}
+    r.elapsed_ms=Date.now()-started; r.nodes_scanned=nodes;
+    return JSON.stringify(r);
+}'''.replace('ALLOW_MICROPHONE', 'true' if allow_microphone else 'false')
+
+
+def scan_permission_prompts(allow_microphone=False, timeout=8):
     result = {'scan_complete': False, 'found': 0, 'dismissed': 0, 'remaining': [],
               'permission_granted': False, 'processes_scanned': 0, 'windows_scanned': 0,
-              'returncode': done.returncode, 'prompts': [], 'errors': []}
-    if done.returncode:
-        result['errors'].append('OSASCRIPT_FAILED')
+              'returncode': None, 'prompts': [], 'errors': []}
+    try:
+        done = subprocess.run(['osascript', '-l', 'JavaScript', '-e', permission_scan_script(allow_microphone)],
+                              capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        result['errors'] = ['OSASCRIPT_TIMEOUT']
         return result
-    for line in done.stdout.decode('utf-8').strip().splitlines():
-        fields = line.split('\t')
-        if fields[0] == 'scan' and len(fields) == 4:
-            result.update(scan_complete=fields[1] == 'true', processes_scanned=int(fields[2]), windows_scanned=int(fields[3]))
-        elif fields[0] == 'error':
-            result['errors'].append({'ax_error': fields[1]})
-        elif fields[0] == 'prompt' and len(fields) == 5:
-            prompt = dict(zip(('owner', 'pid', 'kind', 'action'), fields[1:]))
-            result['prompts'].append(prompt)
-            result['found'] += 1
-            result['dismissed'] += int(prompt['action'] == 'denied')
-            result['permission_granted'] |= prompt['action'] == 'granted'
-            result['remaining'].append(prompt)
-        else:
-            result['errors'].append('INVALID_SCAN_OUTPUT')
-    result['scan_complete'] &= not result['errors'] and result['processes_scanned'] > 0
+    result['returncode'] = done.returncode
+    if done.returncode:
+        result['errors'] = ['OSASCRIPT_FAILED']
+        # Ошибка проверочного скрипта; AX-тексты он никогда не печатает.
+        result['script_stderr'] = done.stderr.decode('utf-8', errors='replace')[:2000]
+        return result
+    try:
+        observed = json.loads(done.stdout)
+        assert isinstance(observed, dict)
+        for name in ('scan_complete', 'found', 'dismissed', 'remaining', 'permission_granted',
+                     'processes_scanned', 'windows_scanned', 'prompts', 'errors', 'stage', 'elapsed_ms', 'nodes_scanned'):
+            result[name] = observed[name]
+        assert type(result['scan_complete']) is bool and isinstance(result['errors'], list)
+        result['scan_complete'] &= not result['errors']
+    except (ValueError, KeyError, TypeError, AssertionError):
+        result['scan_complete'] = False
+        result['errors'] = ['INVALID_SCAN_OUTPUT']
     return result
 
 
 def dismiss_local_network_prompt(allow_microphone=False):
     observations = []
     clean = 0
+    prompt_deadline = time.monotonic() + 20
     for attempt in range(5):
-        observed = scan_permission_prompts(allow_microphone)
+        remaining = prompt_deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        observed = scan_permission_prompts(allow_microphone, timeout=min(8, remaining))
         observations.append(observed)
         if not observed['scan_complete']:
             break
         clean = clean + 1 if not observed['found'] else 0
         if clean >= 2:
             break
-        time.sleep(.5)
-    last = observations[-1]
+        time.sleep(min(.5, max(0, prompt_deadline - time.monotonic())))
+    last = observations[-1] if observations else {'scan_complete': False, 'remaining': ['TIMEOUT']}
     return {'scan_complete': last['scan_complete'], 'remaining': last['remaining'],
             'found': sum(s['found'] for s in observations),
             'dismissed': sum(s['dismissed'] for s in observations),
             'permission_granted': any(s['permission_granted'] for s in observations),
             'clean_observations': clean, 'observations': observations,
             'verified_absent': clean >= 2 and last['scan_complete']}
+
+
+def prepare_network_prompt(output):
+    # Тот же Python заранее открывает только loopback; интернет не используется.
+    ready = output / 'network-preparation.ready'
+    child = subprocess.Popen([sys.executable, '-I', str(Path(__file__).resolve()),
+                              '--prepare-network-child', str(ready)],
+                             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    result = {'status': 'FAIL', 'pid': child.pid}
+    try:
+        prompt_deadline = time.monotonic() + 25
+        while not ready.exists():
+            assert child.poll() is None, 'Подготовительный Python завершился'
+            assert time.monotonic() < prompt_deadline, 'Таймаут подготовки локального слушателя'
+            check = dismiss_local_network_prompt()
+            result['prompt_check'] = check
+            assert check['verified_absent'], 'Не выполнена подготовительная проверка окон'
+            time.sleep(.1)
+        result['prompt_check'] = dismiss_local_network_prompt()
+        assert result['prompt_check']['verified_absent'], 'Не закрыт запрос подготовительного Python'
+        result['status'] = 'PASS'
+        return result
+    finally:
+        child.stdin.close()
+        try:
+            child.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            child.terminate()
+            try:
+                child.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                child.kill(); child.wait(timeout=2)
+        result['returncode'] = child.returncode
+        (output / 'network-preparation.json').write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
 
 
 def checked_screenshot(image, case, key):
@@ -185,6 +241,15 @@ def checked_screenshot(image, case, key):
     check['after_screenshot'] = after
     check['screenshot_clean'] = check['verified_absent'] and after['scan_complete'] and not after['found']
     assert check['screenshot_clean'], 'Системный запрос остался или его отсутствие не доказано'
+
+
+if len(sys.argv) == 3 and sys.argv[1] == '--prepare-network-child':
+    with socket.socket() as listener:
+        listener.bind(('127.0.0.1', 0))
+        listener.listen(1)
+        Path(sys.argv[2]).write_text('ready')
+        sys.stdin.buffer.read(1)
+    raise SystemExit(0)
 
 
 if len(sys.argv) >= 2 and sys.argv[1] == '--prompt-check':
@@ -275,6 +340,7 @@ try:
                              capture_output=True, timeout=15)
     report['launcher_control'] = dict(fixture_diagnostics(control_home), exit_code=control.returncode)
     assert control.returncode == 0 and report['launcher_control']['fixture_started'], 'Прямой запуск fixture не работает'
+    report['network_preparation'] = prepare_network_prompt(output)
     for mode in ('late-ready', 'timeout', 'early-exit', 'missing-sidecar', 'wrong-version', 'foreign-port', 'close-starting'):
         with socket.socket() as sock:
             assert sock.connect_ex(('127.0.0.1', 8765)) != 0, 'Порт занят до изолированной проверки'

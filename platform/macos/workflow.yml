@@ -198,7 +198,14 @@ jobs:
           mkdir -p mac-installed
           ditto -c -k --keepParent /Applications/Ученик.app mac-installed/installed-app.zip
           cp mac-evidence/app-manifest.json mac-installed/app-manifest.json
+      - name: Check bounded system permission observer
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          set -euo pipefail
+          python probes/verify-mac-startup.py --prompt-check > mac-evidence/prompt-preflight.json
       - name: Verify isolated startup and failure cases
+        timeout-minutes: 12
         shell: bash
         run: |
           set -euo pipefail
@@ -236,16 +243,19 @@ jobs:
           python -c 'import json; assert json.load(open("mac-evidence/blackhole-status.json"))["blackhole_installed"] is True'
       - name: Install audio verification tools outside application
         id: audio_tools
+        timeout-minutes: 8
         if: ${{ !cancelled() && steps.blackhole.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
           export HOMEBREW_NO_AUTO_UPDATE=1
-          brew install switchaudio-osx ffmpeg > mac-evidence/audio-tools-install.txt 2>&1
+          export HOMEBREW_NO_INSTALL_FROM_SOURCE=1
+          brew install --force-bottle switchaudio-osx ffmpeg > mac-evidence/audio-tools-install.txt 2>&1
           brew list --versions switchaudio-osx ffmpeg > mac-evidence/audio-tools-versions.txt
           SwitchAudioSource -h > mac-evidence/switchaudio-help.txt 2>&1 || test "$?" = 1
           ffmpeg -version > mac-evidence/ffmpeg-version.txt 2>&1
       - name: Play WAV through real BlackHole route and frozen production VAD-ASR
+        timeout-minutes: 6
         if: ${{ !cancelled() && steps.blackhole.outcome == 'success' && steps.audio_tools.outcome == 'success' }}
         shell: bash
         run: |
