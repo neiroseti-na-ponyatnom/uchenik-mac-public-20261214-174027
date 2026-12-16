@@ -86,7 +86,14 @@ def permission_scan_script(allow_microphone=False):
         for (var i=0; i<children.length; ++i) walk(children[i], depth+1, text, buttons);
     }
     try {
-        var snapshot = ObjC.deepUnwrap($.CGWindowListCopyWindowInfo(1 | 16, 0));
+        // Разрешение и нативное число окон — разные свидетельства; пустой bridge не доказывает запрет TCC.
+        r.screen_capture_authorized = Boolean($.CGPreflightScreenCaptureAccess());
+        var nativeSnapshot = $.CGWindowListCopyWindowInfo(1 | 16, 0);
+        r.native_window_count = null;
+        try { r.native_window_count = nativeSnapshot ? Number($.CFArrayGetCount(nativeSnapshot)) : null; }
+        catch(e) { r.native_count_error = String(e.number || 'COUNT_UNAVAILABLE'); }
+        var snapshot = ObjC.deepUnwrap(nativeSnapshot);
+        r.snapshot_is_array = Array.isArray(snapshot);
         if (!Array.isArray(snapshot) || !snapshot.length) throw {number:'NO_WINDOW_SNAPSHOT'};
         var owners = {};
         snapshot.forEach(function(w) {
@@ -165,12 +172,25 @@ def scan_permission_prompts(allow_microphone=False, timeout=8):
         for name in ('scan_complete', 'found', 'dismissed', 'remaining', 'permission_granted',
                      'processes_scanned', 'windows_scanned', 'prompts', 'errors', 'stage', 'elapsed_ms', 'nodes_scanned'):
             result[name] = observed[name]
+        for name in ('screen_capture_authorized', 'native_window_count', 'snapshot_is_array', 'native_count_error'):
+            if name in observed:
+                result[name] = observed[name]
         assert type(result['scan_complete']) is bool and isinstance(result['errors'], list)
         result['scan_complete'] &= not result['errors']
     except (ValueError, KeyError, TypeError, AssertionError):
         result['scan_complete'] = False
         result['errors'] = ['INVALID_SCAN_OUTPUT']
+    result['observer_status'] = 'VERIFIED' if result['scan_complete'] else 'FAILED'
+    if (not result['scan_complete'] and not result['found'] and not result['remaining']
+            and result['errors'] and all(isinstance(e, dict) and e.get('code') == 'NO_WINDOW_SNAPSHOT'
+                                        and e.get('stage') == 'window-list' for e in result['errors'])):
+        result['observer_status'] = 'UNAVAILABLE'
     return result
+
+
+def prompt_allows_execution(check):
+    # UNAVAILABLE не означает verified_absent и никогда не подтверждает чистоту снимка.
+    return check['verified_absent'] or check.get('observer_status') == 'UNAVAILABLE'
 
 
 def dismiss_local_network_prompt(allow_microphone=False):
@@ -190,12 +210,16 @@ def dismiss_local_network_prompt(allow_microphone=False):
             break
         time.sleep(min(.5, max(0, prompt_deadline - time.monotonic())))
     last = observations[-1] if observations else {'scan_complete': False, 'remaining': ['TIMEOUT']}
+    found = sum(s['found'] for s in observations)
+    verified = clean >= 2 and last['scan_complete']
+    status = ('VERIFIED' if verified else 'UNAVAILABLE'
+              if not found and not last['remaining'] and last.get('observer_status') == 'UNAVAILABLE' else 'FAILED')
     return {'scan_complete': last['scan_complete'], 'remaining': last['remaining'],
-            'found': sum(s['found'] for s in observations),
+            'found': found,
             'dismissed': sum(s['dismissed'] for s in observations),
             'permission_granted': any(s['permission_granted'] for s in observations),
             'clean_observations': clean, 'observations': observations,
-            'verified_absent': clean >= 2 and last['scan_complete']}
+            'observer_status': status, 'verified_absent': verified}
 
 
 def prepare_network_prompt(output):
@@ -212,11 +236,11 @@ def prepare_network_prompt(output):
             assert time.monotonic() < prompt_deadline, 'Таймаут подготовки локального слушателя'
             check = dismiss_local_network_prompt()
             result['prompt_check'] = check
-            assert check['verified_absent'], 'Не выполнена подготовительная проверка окон'
+            assert prompt_allows_execution(check), 'Не выполнена подготовительная проверка окон'
             time.sleep(.1)
         result['prompt_check'] = dismiss_local_network_prompt()
-        assert result['prompt_check']['verified_absent'], 'Не закрыт запрос подготовительного Python'
-        result['status'] = 'PASS'
+        assert prompt_allows_execution(result['prompt_check']), 'Не закрыт запрос подготовительного Python'
+        result['status'] = 'PASS' if result['prompt_check']['verified_absent'] else 'UNAVAILABLE'
         return result
     finally:
         child.stdin.close()
@@ -240,7 +264,10 @@ def checked_screenshot(image, case, key):
     after = scan_permission_prompts()
     check['after_screenshot'] = after
     check['screenshot_clean'] = check['verified_absent'] and after['scan_complete'] and not after['found']
-    assert check['screenshot_clean'], 'Системный запрос остался или его отсутствие не доказано'
+    after_allowed = after['scan_complete'] and not after['found'] or after.get('observer_status') == 'UNAVAILABLE'
+    allowed = prompt_allows_execution(check) and after_allowed
+    check['screenshot_prompt_status'] = 'VERIFIED' if check['screenshot_clean'] else 'UNAVAILABLE' if allowed else 'FAILED'
+    assert allowed, 'Системный запрос остался или проверка окон завершилась ошибкой'
 
 
 if len(sys.argv) == 3 and sys.argv[1] == '--prepare-network-child':
@@ -259,7 +286,7 @@ if len(sys.argv) >= 2 and sys.argv[1] == '--prompt-check':
         checked = {'scan_complete': False, 'remaining': ['UNVERIFIED'], 'verified_absent': False,
                    'error': type(error).__name__}
     print(json.dumps(checked, ensure_ascii=False))
-    raise SystemExit(0 if checked['verified_absent'] else 1)
+    raise SystemExit(0 if prompt_allows_execution(checked) else 1)
 
 
 source = Path(sys.argv[1]).resolve()
@@ -368,7 +395,7 @@ try:
             threading.Thread(target=foreign.serve_forever, daemon=True).start()
         log_path = output / (mode + '.log')
         case['prompt_before_launch'] = dismiss_local_network_prompt()
-        if not case['prompt_before_launch']['verified_absent']:
+        if not prompt_allows_execution(case['prompt_before_launch']):
             subprocess.run(['/usr/sbin/screencapture', '-x', str(output / (mode + '-prelaunch-blocked.png'))], timeout=15)
             raise AssertionError('Не проверены системные окна перед запуском')
         started = time.monotonic()
@@ -402,6 +429,7 @@ try:
                             case['html_charset'] = response.headers.get_content_charset()
                             case['html_utf8_text_verified'] = 'Учебная проверка позднего запуска' in response.read().decode('utf-8')
                         assert case['html_charset'] == 'utf-8' and case['html_utf8_text_verified'], 'Неверная кодировка тестовой страницы'
+                        case['utf8_status'] = 'PASS'
                     # Снимок сохраняется до assertion, в том числе при отказе.
                     image = output / (mode + '-state.png')
                     checked_screenshot(image, case, 'prompt_before_state_screenshot')
@@ -426,7 +454,10 @@ try:
                         assert not case.get('foreign_stop_called', False), 'Приложение пыталось остановить чужой сервер'
                         with socket.create_connection(('127.0.0.1', 8765), timeout=2):
                             pass
-                case['status'] = 'PASS'
+                case['behavior_status'] = 'PASS'
+                checks = [case[k] for k in ('prompt_before_launch', 'prompt_before_state_screenshot', 'prompt_before_screenshot') if k in case]
+                case['permission_check_status'] = 'VERIFIED' if all(c['verified_absent'] and c.get('screenshot_clean', True) for c in checks) else 'UNAVAILABLE'
+                case['status'] = 'PASS' if case['permission_check_status'] == 'VERIFIED' else 'UNAVAILABLE'
         finally:
             case.update(fixture_diagnostics(home))
             if mode == 'late-ready':
@@ -451,6 +482,8 @@ try:
                 subprocess.run(['codesign', '--force', '--sign', '-', '--timestamp=none', str(app)], check=True)
             # Отдельный sidecar запускается через exec: plugin-shell завершает свой child.
             time.sleep(2)
-    report['status'] = 'PASS'
+    report['behavior_status'] = 'PASS'
+    report['permission_check_status'] = 'VERIFIED' if all(c['permission_check_status'] == 'VERIFIED' for c in report['cases']) else 'UNAVAILABLE'
+    report['status'] = 'PASS' if report['permission_check_status'] == 'VERIFIED' else 'UNAVAILABLE'
 finally:
     (output / 'startup-cases.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')

@@ -183,6 +183,53 @@ jobs:
           PYTHON
       - name: Install acceptance archive reader
         run: python -m pip install pyinstaller==6.22.3
+      - name: Prepare scoped TCC permissions on disposable hosted Mac
+        id: tcc
+        timeout-minutes: 2
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Adapted from actions/runner-images at 1b21701a6aafc533a5654f178436b2c3e4beabef:
+          # images/macos/scripts/build/configure-tccdb-macos.sh and scripts/helpers/utils.sh.
+          # Only this disposable hosted runner; never disable SIP or reset TCC.
+          csrutil status > mac-evidence/sip-status.txt
+          cat > "$RUNNER_TEMP/uchenik-tcc-grant.sh" <<'TCC'
+          grant_tcc() {
+            local service="$1" client="$2" kind="$3" indirect="${4:-UNUSED}" db sql indirect_kind=NULL
+            # Identity comes from fixed paths/bundle IDs, not arbitrary SQL.
+            [[ "$service$client$indirect" != *"'"* ]] || return 2
+            if [[ "$service" == kTCCServiceAppleEvents ]]; then indirect_kind=0; fi
+            sql="INSERT INTO access (service,client,client_type,auth_value,auth_reason,auth_version,csreq,policy_id,indirect_object_identifier_type,indirect_object_identifier,indirect_object_code_identity,flags,last_modified,pid,pid_version,boot_uuid,last_reminded) VALUES ('$service','$client',$kind,2,0,1,NULL,NULL,$indirect_kind,'$indirect',NULL,0,strftime('%s','now'),NULL,NULL,'UNUSED',strftime('%s','now')) ON CONFLICT(service,client,client_type,indirect_object_identifier) DO UPDATE SET auth_value=2,auth_reason=0,last_modified=strftime('%s','now');"
+            for db in "$HOME/Library/Application Support/com.apple.TCC/TCC.db" "/Library/Application Support/com.apple.TCC/TCC.db"; do
+              sudo -n test -f "$db" || return 3
+              sudo -n sqlite3 -cmd '.timeout 5000' "$db" "$sql" || return
+              printf '%s\t' "${db#"$HOME"}"
+              sudo -n sqlite3 -cmd '.timeout 5000' "$db" "SELECT service,client,client_type,auth_value,indirect_object_identifier FROM access WHERE service='$service' AND client='$client' AND client_type=$kind AND indirect_object_identifier='$indirect' AND auth_value=2;" || return
+              test "$(sudo -n sqlite3 -cmd '.timeout 5000' "$db" "SELECT count(*) FROM access WHERE service='$service' AND client='$client' AND client_type=$kind AND indirect_object_identifier='$indirect' AND auth_value=2;")" = 1 || return 4
+            done
+          }
+          TCC
+          source "$RUNNER_TEMP/uchenik-tcc-grant.sh"
+          python_path="$(python -I -c 'import sys; from pathlib import Path; print(Path(sys.executable).resolve())')"
+          {
+            for client in /bin/bash /usr/bin/osascript "$python_path" /usr/sbin/screencapture /opt/hca/hosted-compute-agent /usr/local/opt/runner/provisioner/provisioner; do
+              if test -x "$client"; then
+                grant_tcc kTCCServiceScreenCapture "$client" 1
+              fi
+            done
+            for client in /bin/bash /usr/bin/osascript "$python_path" /opt/hca/hosted-compute-agent /usr/local/opt/runner/provisioner/provisioner; do
+              if test -x "$client"; then
+                grant_tcc kTCCServiceAccessibility "$client" 1
+                grant_tcc kTCCServiceAppleEvents "$client" 1 com.apple.systemevents
+              fi
+            done
+            grant_tcc kTCCServiceMicrophone app.uchenik.core 0
+            grant_tcc kTCCServiceMicrophone /Applications/Ученик.app/Contents/Frameworks/macos/uchenik-mac-legacy 1
+            for client in /bin/bash "$python_path" /opt/hca/hosted-compute-agent /usr/local/opt/runner/provisioner/provisioner; do
+              if test -x "$client"; then grant_tcc kTCCServiceMicrophone "$client" 1; fi
+            done
+          } > mac-evidence/tcc-grants.txt 2> mac-evidence/tcc-grants.stderr.txt
       - name: Install and launch on a fresh native Mac
         id: native
         shell: bash
@@ -250,10 +297,39 @@ jobs:
           set -euo pipefail
           export HOMEBREW_NO_AUTO_UPDATE=1
           export HOMEBREW_NO_INSTALL_FROM_SOURCE=1
-          brew install --force-bottle switchaudio-osx ffmpeg > mac-evidence/audio-tools-install.txt 2>&1
-          brew list --versions switchaudio-osx ffmpeg > mac-evidence/audio-tools-versions.txt
+          exec > >(tee mac-evidence/audio-tools-install.txt) 2>&1
+          brew install --force-bottle switchaudio-osx
+          brew list --versions switchaudio-osx > mac-evidence/audio-tools-versions.txt
+          if [[ "$(uname -m)" == x86_64 ]]; then
+            # Evermeet Intel 9.1: detached GPG signature verified before pinning this SHA.
+            # Primary signing key: 20F6EA3E0CFD6B4C53447A73476C4B611A660874.
+            archive="$RUNNER_TEMP/ffmpeg-9.1.zip"
+            curl --fail --location --connect-timeout 15 --max-time 90 https://evermeet.cx/ffmpeg/ffmpeg-9.1.zip -o "$archive"
+            echo '9962f7b3c01af9ac89673c91df9ef998343a280ac0857c295e2d2a301820598a  '"$archive" | shasum -a 256 -c - | tee mac-evidence/ffmpeg-sha256-check.txt
+            bin="$RUNNER_TEMP/uchenik-audio-tools"
+            mkdir -p "$bin"
+            unzip -j "$archive" ffmpeg -d "$bin"
+            chmod +x "$bin/ffmpeg"
+            file "$bin/ffmpeg" | tee mac-evidence/ffmpeg-architecture.txt
+            grep -F x86_64 mac-evidence/ffmpeg-architecture.txt
+            export PATH="$bin:$PATH"
+            printf '%s\n' "$bin" >> "$GITHUB_PATH"
+          else
+            brew install --force-bottle ffmpeg
+            brew list --versions ffmpeg >> mac-evidence/audio-tools-versions.txt
+          fi
+          source "$RUNNER_TEMP/uchenik-tcc-grant.sh"
+          ffmpeg_path="$(python -I -c 'from pathlib import Path; import shutil; print(Path(shutil.which("ffmpeg")).resolve())')"
+          helper_path="$(python -I -c 'from pathlib import Path; print(Path("/Applications/Ученик.app/Contents/MacOS/_internal/macos/uchenik-mac-legacy").resolve(strict=True))')"
+          # Read back only these scoped rows, never dump the full TCC database.
+          grant_tcc kTCCServiceMicrophone "$ffmpeg_path" 1 >> mac-evidence/tcc-grants.txt
+          grant_tcc kTCCServiceMicrophone "$helper_path" 1 >> mac-evidence/tcc-grants.txt
+          codesign -dv /Applications/Ученик.app 2> mac-evidence/app-tcc-identity.txt
+          grep -Fx Identifier=app.uchenik.core mac-evidence/app-tcc-identity.txt
           SwitchAudioSource -h > mac-evidence/switchaudio-help.txt 2>&1 || test "$?" = 1
           ffmpeg -version > mac-evidence/ffmpeg-version.txt 2>&1
+          ffmpeg -hide_banner -devices > mac-evidence/ffmpeg-devices.txt 2>&1
+          grep -E ' D[ .]+avfoundation' mac-evidence/ffmpeg-devices.txt
       - name: Play WAV through real BlackHole route and frozen production VAD-ASR
         timeout-minutes: 6
         if: ${{ !cancelled() && steps.blackhole.outcome == 'success' && steps.audio_tools.outcome == 'success' }}

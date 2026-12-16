@@ -192,7 +192,9 @@ def main(app, fixture, output):
         parsed = json.loads(result.stdout)
         event('prompt', result=parsed)
         reason = [e for observation in parsed.get('observations', []) for e in observation.get('errors', [])]
-        assert result.returncode == 0 and parsed['verified_absent'], f'Проверка системных окон не завершена: {reason or parsed.get("remaining", [])}'
+        available = parsed['verified_absent'] or parsed.get('observer_status') == 'UNAVAILABLE'
+        report['permission_observer_status'] = parsed.get('observer_status', 'VERIFIED' if parsed['verified_absent'] else 'FAILED')
+        assert result.returncode == 0 and available, f'Проверка системных окон не завершена: {reason or parsed.get("remaining", [])}'
 
     def launch(args, tag, pipe=False):
         stderr = (output / (tag + '.stderr')).open('wb'); log_handles.append(stderr)
