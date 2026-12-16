@@ -56,6 +56,147 @@ def canonical_test_folder(folder):
     return folder.resolve(strict=True)
 
 
+def scan_permission_prompts(allow_microphone=False):
+    # Все процессы, а не предположение о владельце системного окна.
+    # В stdout только тип известного запроса/кнопки, без текста чужих окон.
+    script = r'''
+    tell application "System Events"
+        set rows to ""
+        set completeScan to true
+        set processesScanned to 0
+        set windowsScanned to 0
+        repeat with proc in every application process
+            try
+                set processName to name of proc as text
+                set processPID to unix id of proc as text
+                set processWindows to windows of proc
+                set processesScanned to processesScanned + 1
+                repeat with dialog in processWindows
+                    set windowsScanned to windowsScanned + 1
+                    set dialogText to ""
+                    set buttonsFound to {}
+                    set denyButton to missing value
+                    set allowButton to missing value
+                    set elementsFound to entire contents of dialog
+                    repeat with element in elementsFound
+                        set elementRole to role of element as text
+                        if elementRole is "AXStaticText" then
+                            try
+                                set dialogText to dialogText & " " & (value of element as text)
+                            on error number errorCode
+                                set completeScan to false
+                                set rows to rows & "error" & tab & (errorCode as text) & linefeed
+                            end try
+                        else if elementRole is "AXButton" then
+                            set buttonName to ""
+                            try
+                                set buttonName to name of element as text
+                            on error number errorCode
+                                set completeScan to false
+                                set rows to rows & "error" & tab & (errorCode as text) & linefeed
+                            end try
+                            if buttonName is in {"Don’t Allow", "Don't Allow", "Не разрешать"} then set denyButton to element
+                            if buttonName is in {"Allow", "Разрешить", "OK", "ОК"} then set allowButton to element
+                        end if
+                    end repeat
+                    set promptKind to "none"
+                    ignoring case
+                        set localNetwork to ((dialogText contains "local network") or (dialogText contains "локальной сети") or (dialogText contains "локальную сеть"))
+                        set microphonePrompt to ((dialogText contains "microphone") or (dialogText contains "микрофон"))
+                        set pythonClient to dialogText contains "Python"
+                        set audioTestClient to ((dialogText contains "ffmpeg") or (dialogText contains "uchenik-mac-legacy") or (dialogText contains "Ученик"))
+                    end ignoring
+                    if denyButton is not missing value then set promptKind to "unknown_permission"
+                    if localNetwork then set promptKind to "local_network"
+                    if microphonePrompt then set promptKind to "microphone"
+                    if promptKind is not "none" then
+                        set actionTaken to "none"
+                        if localNetwork and pythonClient and denyButton is not missing value then
+                            click denyButton
+                            set actionTaken to "denied"
+                        else if microphonePrompt and audioTestClient and allowButton is not missing value and ALLOW_MICROPHONE then
+                            click allowButton
+                            set actionTaken to "granted"
+                        end if
+                        set rows to rows & "prompt" & tab & processName & tab & processPID & tab & promptKind & tab & actionTaken & linefeed
+                    end if
+                end repeat
+            on error number errorCode
+                set completeScan to false
+                set rows to rows & "error" & tab & (errorCode as text) & linefeed
+            end try
+        end repeat
+        return "scan" & tab & (completeScan as text) & tab & processesScanned & tab & windowsScanned & linefeed & rows
+    end tell
+    '''.replace('ALLOW_MICROPHONE', 'true' if allow_microphone else 'false')
+    done = subprocess.run(['osascript', '-e', script], capture_output=True, timeout=20)
+    result = {'scan_complete': False, 'found': 0, 'dismissed': 0, 'remaining': [],
+              'permission_granted': False, 'processes_scanned': 0, 'windows_scanned': 0,
+              'returncode': done.returncode, 'prompts': [], 'errors': []}
+    if done.returncode:
+        result['errors'].append('OSASCRIPT_FAILED')
+        return result
+    for line in done.stdout.decode('utf-8').strip().splitlines():
+        fields = line.split('\t')
+        if fields[0] == 'scan' and len(fields) == 4:
+            result.update(scan_complete=fields[1] == 'true', processes_scanned=int(fields[2]), windows_scanned=int(fields[3]))
+        elif fields[0] == 'error':
+            result['errors'].append({'ax_error': fields[1]})
+        elif fields[0] == 'prompt' and len(fields) == 5:
+            prompt = dict(zip(('owner', 'pid', 'kind', 'action'), fields[1:]))
+            result['prompts'].append(prompt)
+            result['found'] += 1
+            result['dismissed'] += int(prompt['action'] == 'denied')
+            result['permission_granted'] |= prompt['action'] == 'granted'
+            result['remaining'].append(prompt)
+        else:
+            result['errors'].append('INVALID_SCAN_OUTPUT')
+    result['scan_complete'] &= not result['errors'] and result['processes_scanned'] > 0
+    return result
+
+
+def dismiss_local_network_prompt(allow_microphone=False):
+    observations = []
+    clean = 0
+    for attempt in range(5):
+        observed = scan_permission_prompts(allow_microphone)
+        observations.append(observed)
+        if not observed['scan_complete']:
+            break
+        clean = clean + 1 if not observed['found'] else 0
+        if clean >= 2:
+            break
+        time.sleep(.5)
+    last = observations[-1]
+    return {'scan_complete': last['scan_complete'], 'remaining': last['remaining'],
+            'found': sum(s['found'] for s in observations),
+            'dismissed': sum(s['dismissed'] for s in observations),
+            'permission_granted': any(s['permission_granted'] for s in observations),
+            'clean_observations': clean, 'observations': observations,
+            'verified_absent': clean >= 2 and last['scan_complete']}
+
+
+def checked_screenshot(image, case, key):
+    check = dismiss_local_network_prompt()
+    case[key] = check
+    # И при отказе сохраняем кадр, но он не становится чистым приёмочным снимком.
+    subprocess.run(['/usr/sbin/screencapture', '-x', str(image)], check=True, timeout=15)
+    after = scan_permission_prompts()
+    check['after_screenshot'] = after
+    check['screenshot_clean'] = check['verified_absent'] and after['scan_complete'] and not after['found']
+    assert check['screenshot_clean'], 'Системный запрос остался или его отсутствие не доказано'
+
+
+if len(sys.argv) >= 2 and sys.argv[1] == '--prompt-check':
+    try:
+        checked = dismiss_local_network_prompt('--microphone' in sys.argv[2:])
+    except Exception as error:
+        checked = {'scan_complete': False, 'remaining': ['UNVERIFIED'], 'verified_absent': False,
+                   'error': type(error).__name__}
+    print(json.dumps(checked, ensure_ascii=False))
+    raise SystemExit(0 if checked['verified_absent'] else 1)
+
+
 source = Path(sys.argv[1]).resolve()
 output = Path(sys.argv[2]).resolve()
 output.mkdir(parents=True, exist_ok=True)
@@ -120,57 +261,6 @@ def ax_close():
                           capture_output=True, timeout=15).returncode == 0
 
 
-def dismiss_local_network_prompt():
-    # Только штатный отказ в запросе Python о локальной сети, не выдача прав.
-    # Не трогаем TCC, настройки системы или другие запросы разрешений.
-    script = '''
-    tell application "System Events"
-        set dismissed to 0
-        repeat with processName in {"UserNotificationCenter", "NotificationCenter"}
-            if exists process (contents of processName) then
-                tell process (contents of processName)
-                    repeat with dialog in windows
-                        set dialogText to ""
-                        repeat with element in entire contents of dialog
-                            try
-                                if role of element is "AXStaticText" then set dialogText to dialogText & " " & (value of element as text)
-                            end try
-                        end repeat
-                        ignoring case
-                            set matchesPrompt to (dialogText contains "Python") and ((dialogText contains "local network") or (dialogText contains "локальной сети") or (dialogText contains "локальную сеть"))
-                        end ignoring
-                        if matchesPrompt then
-                            set denied to false
-                            repeat with element in entire contents of dialog
-                                try
-                                    if role of element is "AXButton" then
-                                        set label to name of element as text
-                                        if label is in {"Don’t Allow", "Don't Allow", "Не разрешать"} then
-                                            click element
-                                            set denied to true
-                                            set dismissed to dismissed + 1
-                                            exit repeat
-                                        end if
-                                    end if
-                                end try
-                            end repeat
-                            if not denied then error "LOCAL_NETWORK_DENY_UNAVAILABLE"
-                        end if
-                    end repeat
-                end tell
-            end if
-        end repeat
-        return dismissed
-    end tell
-    '''
-    result = subprocess.run(['osascript', '-e', script], capture_output=True, timeout=15)
-    assert result.returncode == 0, 'Не удалось штатно убрать запрос локальной сети'
-    count = int(result.stdout.strip())
-    if count:
-        time.sleep(1)
-        result = subprocess.run(['osascript', '-e', script], capture_output=True, timeout=15)
-        assert result.returncode == 0 and int(result.stdout.strip()) == 0, 'Запрос разрешения остался перед снимком'
-    return {'dismissed': count, 'permission_granted': False}
 
 
 try:
@@ -211,6 +301,10 @@ try:
             foreign = http.server.ThreadingHTTPServer(('127.0.0.1', 8765), Foreign)
             threading.Thread(target=foreign.serve_forever, daemon=True).start()
         log_path = output / (mode + '.log')
+        case['prompt_before_launch'] = dismiss_local_network_prompt()
+        if not case['prompt_before_launch']['verified_absent']:
+            subprocess.run(['/usr/sbin/screencapture', '-x', str(output / (mode + '-prelaunch-blocked.png'))], timeout=15)
+            raise AssertionError('Не проверены системные окна перед запуском')
         started = time.monotonic()
         try:
             with log_path.open('wb') as log:
@@ -242,10 +336,9 @@ try:
                             case['html_charset'] = response.headers.get_content_charset()
                             case['html_utf8_text_verified'] = 'Учебная проверка позднего запуска' in response.read().decode('utf-8')
                         assert case['html_charset'] == 'utf-8' and case['html_utf8_text_verified'], 'Неверная кодировка тестовой страницы'
-                    case['prompt_before_state_screenshot'] = dismiss_local_network_prompt()
                     # Снимок сохраняется до assertion, в том числе при отказе.
                     image = output / (mode + '-state.png')
-                    subprocess.run(['/usr/sbin/screencapture', '-x', str(image)], check=True, timeout=15)
+                    checked_screenshot(image, case, 'prompt_before_state_screenshot')
                     case['state_screenshot'] = image.name
                     assert state == ('ready' if mode == 'late-ready' else 'failed')
                     if mode == 'late-ready':
@@ -255,8 +348,7 @@ try:
                     time.sleep(2)  # Дать локальной странице прочитать состояние.
                     assert child.poll() is None, 'Окно не осталось живым'
                     image = output / (mode + '.png')
-                    case['prompt_before_screenshot'] = dismiss_local_network_prompt()
-                    subprocess.run(['/usr/sbin/screencapture', '-x', str(image)], check=True, timeout=15)
+                    checked_screenshot(image, case, 'prompt_before_screenshot')
                     case['screenshot'] = image.name
                     case['visual_review'] = 'NOT_RUN: нужен просмотр снимка'
                     assert 'Failed to setup app' not in content and 'panicked at' not in content

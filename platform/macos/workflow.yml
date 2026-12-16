@@ -234,8 +234,19 @@ jobs:
           test "$status_rc" = 0
           grep -F 'BlackHole 2ch' mac-evidence/audio-devices.txt
           python -c 'import json; assert json.load(open("mac-evidence/blackhole-status.json"))["blackhole_installed"] is True'
-      - name: Play WAV through real BlackHole route and frozen production VAD-ASR
+      - name: Install audio verification tools outside application
+        id: audio_tools
         if: ${{ !cancelled() && steps.blackhole.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          brew install switchaudio-osx ffmpeg > mac-evidence/audio-tools-install.txt 2>&1
+          brew list --versions switchaudio-osx ffmpeg > mac-evidence/audio-tools-versions.txt
+          SwitchAudioSource -h > mac-evidence/switchaudio-help.txt 2>&1 || test "$?" = 1
+          ffmpeg -version > mac-evidence/ffmpeg-version.txt 2>&1
+      - name: Play WAV through real BlackHole route and frozen production VAD-ASR
+        if: ${{ !cancelled() && steps.blackhole.outcome == 'success' && steps.audio_tools.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
