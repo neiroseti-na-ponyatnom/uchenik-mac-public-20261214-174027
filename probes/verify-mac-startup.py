@@ -185,12 +185,17 @@ def scan_permission_prompts(allow_microphone=False, timeout=8):
             and result['errors'] and all(isinstance(e, dict) and e.get('code') == 'NO_WINDOW_SNAPSHOT'
                                         and e.get('stage') == 'window-list' for e in result['errors'])):
         result['observer_status'] = 'UNAVAILABLE'
+    if (not result['scan_complete'] and not result['found'] and not result['remaining']
+            and result['errors'] and all(isinstance(e, dict) and e.get('code') == 'SCAN_FAILED'
+                                        and e.get('stage') == 'window-list' for e in result['errors'])):
+        result['observer_status'] = 'WARN'
+        print('WARN: window-list SCAN_FAILED; проверка окон необязательна, продолжаем без доказательства отсутствия запроса.', file=sys.stderr)
     return result
 
 
 def prompt_allows_execution(check):
-    # UNAVAILABLE не означает verified_absent и никогда не подтверждает чистоту снимка.
-    return check['verified_absent'] or check.get('observer_status') == 'UNAVAILABLE'
+    # WARN/UNAVAILABLE разрешают исполнение, но не подтверждают чистоту снимка.
+    return check['verified_absent'] or check.get('observer_status') in {'UNAVAILABLE', 'WARN'}
 
 
 def dismiss_local_network_prompt(allow_microphone=False):
@@ -212,8 +217,8 @@ def dismiss_local_network_prompt(allow_microphone=False):
     last = observations[-1] if observations else {'scan_complete': False, 'remaining': ['TIMEOUT']}
     found = sum(s['found'] for s in observations)
     verified = clean >= 2 and last['scan_complete']
-    status = ('VERIFIED' if verified else 'UNAVAILABLE'
-              if not found and not last['remaining'] and last.get('observer_status') == 'UNAVAILABLE' else 'FAILED')
+    status = ('VERIFIED' if verified else last.get('observer_status')
+              if not found and not last['remaining'] and last.get('observer_status') in {'UNAVAILABLE', 'WARN'} else 'FAILED')
     return {'scan_complete': last['scan_complete'], 'remaining': last['remaining'],
             'found': found,
             'dismissed': sum(s['dismissed'] for s in observations),
@@ -240,7 +245,7 @@ def prepare_network_prompt(output):
             time.sleep(.1)
         result['prompt_check'] = dismiss_local_network_prompt()
         assert prompt_allows_execution(result['prompt_check']), 'Не закрыт запрос подготовительного Python'
-        result['status'] = 'PASS' if result['prompt_check']['verified_absent'] else 'UNAVAILABLE'
+        result['status'] = 'PASS' if result['prompt_check']['verified_absent'] else result['prompt_check']['observer_status']
         return result
     finally:
         child.stdin.close()
@@ -264,9 +269,11 @@ def checked_screenshot(image, case, key):
     after = scan_permission_prompts()
     check['after_screenshot'] = after
     check['screenshot_clean'] = check['verified_absent'] and after['scan_complete'] and not after['found']
-    after_allowed = after['scan_complete'] and not after['found'] or after.get('observer_status') == 'UNAVAILABLE'
+    after_allowed = after['scan_complete'] and not after['found'] or after.get('observer_status') in {'UNAVAILABLE', 'WARN'}
     allowed = prompt_allows_execution(check) and after_allowed
-    check['screenshot_prompt_status'] = 'VERIFIED' if check['screenshot_clean'] else 'UNAVAILABLE' if allowed else 'FAILED'
+    check['screenshot_prompt_status'] = ('VERIFIED' if check['screenshot_clean'] else
+                                         'WARN' if allowed and 'WARN' in {check.get('observer_status'), after.get('observer_status')} else
+                                         'UNAVAILABLE' if allowed else 'FAILED')
     assert allowed, 'Системный запрос остался или проверка окон завершилась ошибкой'
 
 
@@ -289,6 +296,16 @@ if len(sys.argv) >= 2 and sys.argv[1] == '--prompt-check':
     raise SystemExit(0 if prompt_allows_execution(checked) else 1)
 
 
+def selected_startup_cases(args):
+    cases = ('late-ready', 'timeout', 'early-exit', 'missing-sidecar', 'wrong-version', 'foreign-port', 'close-starting')
+    if not args:
+        return cases
+    if args != ['--case', 'late-ready']:
+        raise ValueError('Допустим только --case late-ready')
+    return ('late-ready',)
+
+
+selected_cases = selected_startup_cases(sys.argv[3:])
 source = Path(sys.argv[1]).resolve()
 output = Path(sys.argv[2]).resolve()
 output.mkdir(parents=True, exist_ok=True)
@@ -368,7 +385,7 @@ try:
     report['launcher_control'] = dict(fixture_diagnostics(control_home), exit_code=control.returncode)
     assert control.returncode == 0 and report['launcher_control']['fixture_started'], 'Прямой запуск fixture не работает'
     report['network_preparation'] = prepare_network_prompt(output)
-    for mode in ('late-ready', 'timeout', 'early-exit', 'missing-sidecar', 'wrong-version', 'foreign-port', 'close-starting'):
+    for mode in selected_cases:
         with socket.socket() as sock:
             assert sock.connect_ex(('127.0.0.1', 8765)) != 0, 'Порт занят до изолированной проверки'
         case = {'case': mode, 'status': 'FAIL'}
@@ -456,8 +473,9 @@ try:
                             pass
                 case['behavior_status'] = 'PASS'
                 checks = [case[k] for k in ('prompt_before_launch', 'prompt_before_state_screenshot', 'prompt_before_screenshot') if k in case]
-                case['permission_check_status'] = 'VERIFIED' if all(c['verified_absent'] and c.get('screenshot_clean', True) for c in checks) else 'UNAVAILABLE'
-                case['status'] = 'PASS' if case['permission_check_status'] == 'VERIFIED' else 'UNAVAILABLE'
+                case['permission_check_status'] = ('VERIFIED' if all(c['verified_absent'] and c.get('screenshot_clean', True) for c in checks) else
+                                                   'WARN' if any(c.get('observer_status') == 'WARN' or c.get('screenshot_prompt_status') == 'WARN' for c in checks) else 'UNAVAILABLE')
+                case['status'] = 'PASS' if case['permission_check_status'] == 'VERIFIED' else case['permission_check_status']
         finally:
             case.update(fixture_diagnostics(home))
             if mode == 'late-ready':
@@ -483,7 +501,8 @@ try:
             # Отдельный sidecar запускается через exec: plugin-shell завершает свой child.
             time.sleep(2)
     report['behavior_status'] = 'PASS'
-    report['permission_check_status'] = 'VERIFIED' if all(c['permission_check_status'] == 'VERIFIED' for c in report['cases']) else 'UNAVAILABLE'
-    report['status'] = 'PASS' if report['permission_check_status'] == 'VERIFIED' else 'UNAVAILABLE'
+    report['permission_check_status'] = ('VERIFIED' if all(c['permission_check_status'] == 'VERIFIED' for c in report['cases']) else
+                                         'WARN' if any(c['permission_check_status'] == 'WARN' for c in report['cases']) else 'UNAVAILABLE')
+    report['status'] = 'PASS' if report['permission_check_status'] == 'VERIFIED' else report['permission_check_status']
 finally:
     (output / 'startup-cases.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')

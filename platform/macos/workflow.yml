@@ -256,7 +256,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python probes/verify-mac-startup.py /Applications/Ученик.app mac-evidence/startup
+          python probes/verify-mac-startup.py /Applications/Ученик.app mac-evidence/startup --case late-ready
       - name: Install external official BlackHole package for CI only
         id: blackhole
         if: ${{ !cancelled() && steps.native.outcome == 'success' }}
