@@ -66,7 +66,7 @@ jobs:
         run: |
           set -euo pipefail
           xcrun clang++ -std=c++17 -fobjc-arc -mmacosx-version-min=12.0 -O2 \
-            platform/macos/legacy/main.mm -framework Foundation -framework AVFAudio \
+            platform/macos/legacy/main.mm -framework Foundation -framework AVFAudio -framework AVFoundation \
             -framework CoreAudio -framework AudioUnit -o platform/macos/legacy/uchenik-mac-legacy
           python probes/patch-mac-capture.py
           export RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=/src --remap-path-prefix=$HOME/.cargo=/cargo"

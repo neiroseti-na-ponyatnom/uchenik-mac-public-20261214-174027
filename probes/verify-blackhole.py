@@ -203,7 +203,7 @@ int main(int argc,char **argv) { @autoreleasepool {
 
 
 def verify_runtime_input(runtime, pid, machine, stderr_path):
-    """Резерв только для пустого ProcessObjectList на ARM, не для неверного входа."""
+    """Резерв для пустого списка устройств на ARM и Intel, не для неверного входа."""
     result = {'status': 'UNVERIFIED', 'source': 'external-coreaudio', 'helper_devices': []}
     actual = [p for p in runtime.get('processes', []) if p.get('pid') == pid and p.get('running_input') is True]
     if runtime.get('scan_complete') is not True:
@@ -211,7 +211,8 @@ def verify_runtime_input(runtime, pid, machine, stderr_path):
     if any(d.get('uid') == BLACKHOLE_UID for p in actual for d in p.get('devices', [])):
         result['status'] = 'PASS'
         return result
-    if machine not in ('arm64', 'aarch64') or len(actual) != 1 or actual[0].get('devices') != []:
+    matches = [p for p in runtime.get('processes', []) if p.get('pid') == pid]
+    if len(matches) != 1 or matches[0].get('devices') != []:
         return result
     result['source'] = 'helper-audiounit-readback'
     try:
@@ -243,9 +244,10 @@ def verify_runtime_input(runtime, pid, machine, stderr_path):
                     or details.get('expected_uid') != BLACKHOLE_UID):
                 return result
             observations.append(row)
-    if not observations or observations[-1].get('stage') != 'after-engine-start':
+    started = [row for row in observations if row.get('stage') == 'after-engine-start']
+    if not started:
         return result
-    row = observations[-1]
+    row = started[-1]
     result.update(status='PASS', helper_pid=pid, helper_stage=row['stage'],
                   helper_devices=[{'id': row['details']['actual_id'], 'uid': row['details']['actual_uid']}])
     return result

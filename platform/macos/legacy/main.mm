@@ -1,6 +1,7 @@
 // macOS 12: системный CoreAudio/AVAudioEngine; код BlackHole не включается.
 #import <Foundation/Foundation.h>
 #import <AVFAudio/AVFAudio.h>
+#import <AVFoundation/AVFoundation.h>
 #import <CoreAudio/CoreAudio.h>
 #import <AudioUnit/AudioUnit.h>
 #import <AppKit/AppKit.h>
@@ -177,6 +178,18 @@ static void ObserveInput(AVAudioInputNode *input, AudioDeviceID expected, const 
 
 static int Audio(NSString *executable) {
     role = "audio";
+    // Проверяем эффективное разрешение процесса, а не только строку в TCC.db.
+    // Не вызываем диалог автоматически и не включаем личный микрофон.
+    Stage(63, "check-microphone-permission");
+    AVAuthorizationStatus permission = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
+    NSString *permissionName = permission == AVAuthorizationStatusAuthorized ? @"authorized" :
+        permission == AVAuthorizationStatusDenied ? @"denied" :
+        permission == AVAuthorizationStatusRestricted ? @"restricted" : @"not-determined";
+    NSDictionary *permissionDetails = @{@"authorization_status":@(permission), @"authorization":permissionName,
+        @"executable":executable, @"bundle_id":NSBundle.mainBundle.bundleIdentifier ?: @""};
+    if (permission != AVAuthorizationStatusAuthorized)
+        return Diagnostic(63, "MICROPHONE_PERMISSION_REQUIRED: macOS не разрешила аудиовход помощнику. Разреши доступ в настройках конфиденциальности и повтори запуск", permissionDetails);
+    Diagnostic(0, "MICROPHONE_PERMISSION: macOS разрешила аудиовход помощнику", permissionDetails);
     Stage(30, "find-blackhole");
     AudioDeviceID blackhole = BlackHole();
     if (!blackhole) @throw @"BLACKHOLE_INSTALL_REQUIRED";
@@ -213,6 +226,9 @@ static int Audio(NSString *executable) {
     bool tapped = false;
     int result = 0;
     std::mutex outputLock;
+    __block uint64_t tapFrames = 0, tapCallbacks = 0;
+    __block double rawPeak0 = 0, rawPeak1 = 0, convertedPeak = 0;
+    __block bool rawFloatObserved = false;
     @try {
         Stage(37, "describe-aggregate-output");
         NSDictionary *description = @{
@@ -261,6 +277,20 @@ static int Audio(NSString *executable) {
             (void)when;
             std::lock_guard<std::mutex> lock(*outputMutex);
             if (bad) return;
+            ++tapCallbacks; tapFrames += buffer.frameLength;
+            // Только числовой замер: содержание звука в журнал не попадает.
+            if (buffer.format.commonFormat == AVAudioPCMFormatFloat32 && buffer.floatChannelData) {
+                rawFloatObserved = true;
+                for (AVAudioFrameCount f = 0; f < buffer.frameLength; ++f) {
+                    for (AVAudioChannelCount c = 0; c < buffer.format.channelCount && c < 2; ++c) {
+                        float v = buffer.format.interleaved ? buffer.floatChannelData[0][f * buffer.format.channelCount + c]
+                                                           : buffer.floatChannelData[c][f];
+                        double peak = std::fabs((double)v);
+                        if (c == 0 && peak > rawPeak0) rawPeak0 = peak;
+                        if (c == 1 && peak > rawPeak1) rawPeak1 = peak;
+                    }
+                }
+            }
             AVAudioFrameCount capacity = (AVAudioFrameCount)ceil(buffer.frameLength * 16000.0 / source.sampleRate) + 64;
             AVAudioPCMBuffer *converted = [[AVAudioPCMBuffer alloc] initWithPCMFormat:target frameCapacity:capacity];
             __block BOOL supplied = NO;
@@ -276,6 +306,10 @@ static int Audio(NSString *executable) {
                 bad = true; return;
             }
             if (!converted.frameLength) return;
+            for (AVAudioFrameCount f = 0; f < converted.frameLength; ++f) {
+                double peak = std::fabs((double)converted.floatChannelData[0][f]);
+                if (peak > convertedPeak) convertedPeak = peak;
+            }
             uint32_t bytes = converted.frameLength * sizeof(float);
             double pts = samples / 16000.0;
             if (fwrite(&bytes, 1, 4, stdout) != 4 || fwrite(&pts, 1, 8, stdout) != 8
@@ -299,6 +333,7 @@ static int Audio(NSString *executable) {
         ObserveInput(input, blackhole, "after-engine-start");
         Stage(47, "select-aggregate-output");
         SetOutput(aggregate);
+        ObserveInput(input, blackhole, "after-output-selection");
         while (!stopped.load()) {
             [NSThread sleepForTimeInterval:0.05];
             std::lock_guard<std::mutex> lock(outputLock);
@@ -320,10 +355,18 @@ static int Audio(NSString *executable) {
     } @catch (id exception) { result = ExceptionDiagnostic(exception); }
       @catch (...) { result = Diagnostic(62, "AUDIO_UNKNOWN_EXCEPTION: неизвестное исключение аудиозахвата"); }
     @finally {
+        ObserveInput(engine.inputNode, blackhole, "before-engine-stop");
         Stage(53, "cleanup-stop-engine");
         [engine stop];
         Stage(54, "cleanup-remove-tap");
         if (tapped) [engine.inputNode removeTapOnBus:0];
+        {
+            std::lock_guard<std::mutex> lock(outputLock);
+            Diagnostic(0, "PCM_LEVELS: замер tap до и после преобразования",
+                @{@"tap_callbacks":@(tapCallbacks), @"tap_frames":@(tapFrames),
+                  @"raw_float_observed":@(rawFloatObserved), @"raw_peak_channels":@[@(rawPeak0), @(rawPeak1)],
+                  @"converted_peak":@(convertedPeak)}, "capture-summary");
+        }
         Stage(55, "cleanup-close-guard-lease");
         [lease.fileHandleForWriting closeFile];
         Stage(56, "cleanup-wait-guard");
