@@ -13,10 +13,49 @@
 #include <mutex>
 #include <thread>
 #include <unistd.h>
+#include <cerrno>
 #include <vector>
 
-static void Check(OSStatus status) {
-    if (status != noErr) @throw [NSException exceptionWithName:@"CoreAudio" reason:@"COREAUDIO_FAILED" userInfo:nil];
+// Только диагностика: условия работы, PCM stdout и восстановление не меняются.
+static const char *role = "main";
+static thread_local const char *phase = "dispatch";
+static thread_local int phaseCode = 12;
+static void Stage(int code, const char *name) { phaseCode = code; phase = name; }
+static int Diagnostic(int code, const char *reason, NSDictionary *details = nil,
+                      const char *at = nullptr) {
+    @try {
+        NSMutableDictionary *row = [@{@"role":@(role), @"pid":@(getpid()), @"code":@(code),
+            @"stage":@(at ? at : phase), @"reason":@(reason)} mutableCopy];
+        if (details) row[@"details"] = details;
+        NSData *data = [NSJSONSerialization dataWithJSONObject:row options:0 error:nil];
+        if (data) { fwrite(data.bytes, 1, data.length, stderr); fputc('\n', stderr); }
+        else fprintf(stderr, "UCHENIK_DIAG code=%d reason=%s\n", code, reason);
+        fflush(stderr);
+    } @catch (...) {
+        fprintf(stderr, "UCHENIK_DIAG role=%s code=%d stage=%s reason=%s\n", role, code, at ? at : phase, reason);
+        fflush(stderr);
+    }
+    return code;
+}
+static NSDictionary *ErrorDetails(NSError *error) {
+    return error ? @{@"domain":error.domain ?: @"", @"error_code":@(error.code)} : @{};
+}
+static int ExceptionDiagnostic(id exception) {
+    NSDictionary *details = @{@"exception_type":@"unknown"};
+    if ([exception isKindOfClass:NSException.class]) {
+        NSException *e = exception;
+        details = @{@"exception_type":@"NSException", @"name":e.name ?: @"", @"message":e.reason ?: @""};
+    } else if ([exception isKindOfClass:NSString.class]) {
+        details = @{@"exception_type":@"NSString", @"message":exception};
+    }
+    return Diagnostic(phaseCode, "EXCEPTION: ошибка на указанном этапе", details);
+}
+
+static void Check(OSStatus status, const char *operation) {
+    if (status != noErr) {
+        Diagnostic(phaseCode, "COREAUDIO_FAILED: системная аудиооперация завершилась с ошибкой", @{@"osstatus":@(status), @"operation":@(operation)});
+        @throw [NSException exceptionWithName:@"CoreAudio" reason:@"COREAUDIO_FAILED" userInfo:nil];
+    }
 }
 static AudioObjectPropertyAddress Address(AudioObjectPropertySelector selector,
                                          AudioObjectPropertyScope scope = kAudioObjectPropertyScopeGlobal) {
@@ -32,9 +71,9 @@ static NSString *StringProperty(AudioObjectID device, AudioObjectPropertySelecto
 static std::vector<AudioDeviceID> Devices() {
     auto address = Address(kAudioHardwarePropertyDevices);
     UInt32 bytes = 0;
-    Check(AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &address, 0, nullptr, &bytes));
+    Check(AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &address, 0, nullptr, &bytes), "devices-size");
     std::vector<AudioDeviceID> result(bytes / sizeof(AudioDeviceID));
-    Check(AudioObjectGetPropertyData(kAudioObjectSystemObject, &address, 0, nullptr, &bytes, result.data()));
+    Check(AudioObjectGetPropertyData(kAudioObjectSystemObject, &address, 0, nullptr, &bytes, result.data()), "devices-read");
     return result;
 }
 static AudioDeviceID ByUID(NSString *uid) {
@@ -66,12 +105,12 @@ static AudioDeviceID DefaultOutput() {
     auto address = Address(kAudioHardwarePropertyDefaultOutputDevice);
     AudioDeviceID device = kAudioObjectUnknown;
     UInt32 bytes = sizeof(device);
-    Check(AudioObjectGetPropertyData(kAudioObjectSystemObject, &address, 0, nullptr, &bytes, &device));
+    Check(AudioObjectGetPropertyData(kAudioObjectSystemObject, &address, 0, nullptr, &bytes, &device), "default-output-read");
     return device;
 }
 static void SetOutput(AudioDeviceID device) {
     auto address = Address(kAudioHardwarePropertyDefaultOutputDevice);
-    Check(AudioObjectSetPropertyData(kAudioObjectSystemObject, &address, 0, nullptr, sizeof(device), &device));
+    Check(AudioObjectSetPropertyData(kAudioObjectSystemObject, &address, 0, nullptr, sizeof(device), &device), "default-output-set");
 }
 static void JSON(id value) {
     NSData *data = [NSJSONSerialization dataWithJSONObject:value options:NSJSONWritingSortedKeys error:nil];
@@ -79,44 +118,75 @@ static void JSON(id value) {
     fflush(stdout);
 }
 static void Restore(NSDictionary *record) {
+    Stage(70, "restore-validate-route-uid");
     NSString *uid = record[@"route_uid"];
     if (![uid isKindOfClass:NSString.class] || ![uid hasPrefix:@"app.uchenik.output."]) @throw @"INVALID_ROUTE";
+    Stage(71, "restore-find-route");
     AudioDeviceID route = ByUID(uid);
     if (!route) return;
+    Stage(72, "restore-validate-route-owner");
     if (![StringProperty(route, kAudioObjectPropertyName) isEqual:@"Ученик: звук + динамики"]) @throw @"FOREIGN_ROUTE";
     // Пользователь мог сам выбрать другой выход во время урока: его новое решение не отменяем.
+    Stage(73, "restore-read-current-output");
     if (DefaultOutput() == route) {
+        Stage(74, "restore-find-previous-output");
         AudioDeviceID previous = ByUID(record[@"previous_uid"]);
         if (!previous) @throw @"PREVIOUS_OUTPUT_DISCONNECTED";
+        Stage(75, "restore-select-previous-output");
         SetOutput(previous);
     }
-    Check(AudioHardwareDestroyAggregateDevice(route));
+    Stage(76, "restore-destroy-aggregate");
+    Check(AudioHardwareDestroyAggregateDevice(route), "aggregate-destroy");
 }
 static int Guard() {
+    role = "guard";
     @autoreleasepool {
+        Stage(20, "guard-read-record");
         char *line = nullptr;
         size_t size = 0;
         ssize_t length = getline(&line, &size, stdin);
-        if (length <= 0 || length > 8192) { free(line); return 2; }
+        if (length <= 0 || length > 8192) { free(line); return Diagnostic(20, "GUARD_RECORD_LENGTH: нет допустимой записи восстановления"); }
         NSData *data = [NSData dataWithBytes:line length:length];
         free(line);
+        Stage(21, "guard-parse-record");
         NSDictionary *record = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-        if (![record isKindOfClass:NSDictionary.class]) return 2;
+        if (![record isKindOfClass:NSDictionary.class]) return Diagnostic(21, "GUARD_RECORD_JSON: запись восстановления не является объектом JSON");
         while (getchar() != EOF) {} // EOF и при SIGKILL аудиопроцесса; guard не захватывает звук.
-        @try { Restore(record); return 0; }
-        @catch (...) { fprintf(stderr, "OUTPUT_RESTORE_FAILED\n"); return 2; }
+        Stage(22, "guard-restore");
+        @try { Restore(record); return Diagnostic(0, "GUARD_RESTORED: выход восстановлен или уже выбран пользователем"); }
+        @catch (id exception) { return ExceptionDiagnostic(exception); }
+        @catch (...) { return Diagnostic(23, "GUARD_UNKNOWN_EXCEPTION: неизвестное исключение восстановления"); }
     }
 }
 static std::atomic<bool> stopped(false);
 static void StopSignal(int) { stopped.store(true); }
 
+// Readback не выбирает устройство и не влияет на успешность захвата.
+static void ObserveInput(AVAudioInputNode *input, AudioDeviceID expected, const char *at) {
+    @try {
+        AudioDeviceID actual = kAudioObjectUnknown;
+        UInt32 bytes = sizeof(actual);
+        OSStatus status = AudioUnitGetProperty(input.audioUnit, kAudioOutputUnitProperty_CurrentDevice,
+                                               kAudioUnitScope_Global, 0, &actual, &bytes);
+        Diagnostic(0, "INPUT_DEVICE_OBSERVATION: фактическое устройство AudioUnit",
+            @{@"readback_osstatus":@(status), @"expected_id":@(expected), @"actual_id":@(actual),
+              @"expected_uid":StringProperty(expected, kAudioDevicePropertyDeviceUID),
+              @"actual_uid":status == noErr ? StringProperty(actual, kAudioDevicePropertyDeviceUID) : @""}, at);
+    } @catch (...) { Diagnostic(0, "INPUT_OBSERVATION_UNAVAILABLE: диагностическое чтение недоступно", nil, at); }
+}
+
 static int Audio(NSString *executable) {
+    role = "audio";
+    Stage(30, "find-blackhole");
     AudioDeviceID blackhole = BlackHole();
     if (!blackhole) @throw @"BLACKHOLE_INSTALL_REQUIRED";
+    Stage(31, "read-default-output");
     AudioDeviceID previous = DefaultOutput();
+    Stage(32, "validate-speaker-output");
     NSString *previousUID = StringProperty(previous, kAudioDevicePropertyDeviceUID);
     if (!previous || previous == blackhole || !previousUID.length || [previousUID hasPrefix:@"app.uchenik.output."]
         || Channels(previous, kAudioDevicePropertyScopeOutput) < 2) @throw @"SPEAKER_OUTPUT_REQUIRED";
+    Stage(33, "prepare-restore-guard");
     NSString *uid = [@"app.uchenik.output." stringByAppendingString:NSUUID.UUID.UUIDString];
     NSDictionary *record = @{@"route_uid":uid, @"previous_uid":previousUID};
     // Отдельный процесс владеет восстановлением. Запускается до изменения default output.
@@ -128,16 +198,23 @@ static int Audio(NSString *executable) {
     guard.standardOutput = [NSFileHandle fileHandleWithNullDevice];
     guard.standardError = [NSFileHandle fileHandleWithStandardError];
     NSError *error = nil;
-    if (![guard launchAndReturnError:&error]) @throw @"RESTORE_GUARD_FAILED";
+    Stage(34, "launch-restore-guard");
+    if (![guard launchAndReturnError:&error]) {
+        Diagnostic(34, "RESTORE_GUARD_FAILED: не запущен процесс восстановления", ErrorDetails(error));
+        @throw @"RESTORE_GUARD_FAILED";
+    }
+    Stage(35, "write-restore-record");
     NSData *state = [NSJSONSerialization dataWithJSONObject:record options:0 error:nil];
     [lease.fileHandleForWriting writeData:state];
     [lease.fileHandleForWriting writeData:[@"\n" dataUsingEncoding:NSUTF8StringEncoding]];
     AudioDeviceID aggregate = kAudioObjectUnknown;
+    Stage(36, "create-audio-engine");
     AVAudioEngine *engine = [AVAudioEngine new];
     bool tapped = false;
     int result = 0;
     std::mutex outputLock;
     @try {
+        Stage(37, "describe-aggregate-output");
         NSDictionary *description = @{
             @kAudioAggregateDeviceNameKey:@"Ученик: звук + динамики",
             @kAudioAggregateDeviceUIDKey:uid,
@@ -149,13 +226,22 @@ static int Audio(NSString *executable) {
                 @{@kAudioSubDeviceUIDKey:@"BlackHole2ch_UID", @kAudioSubDeviceDriftCompensationKey:@YES}
             ]
         };
-        Check(AudioHardwareCreateAggregateDevice((__bridge CFDictionaryRef)description, &aggregate));
+        Stage(40, "create-aggregate-output");
+        Check(AudioHardwareCreateAggregateDevice((__bridge CFDictionaryRef)description, &aggregate), "aggregate-create");
         // Вход выбирается по device ID, без изменения default input/личного микрофона.
+        Stage(41, "obtain-engine-input-node");
         AVAudioInputNode *input = engine.inputNode;
+        Stage(42, "set-blackhole-input-device");
         Check(AudioUnitSetProperty(input.audioUnit, kAudioOutputUnitProperty_CurrentDevice,
-                                   kAudioUnitScope_Global, 0, &blackhole, sizeof(blackhole)));
+                                   kAudioUnitScope_Global, 0, &blackhole, sizeof(blackhole)), "input-device-set");
+        ObserveInput(input, blackhole, "after-device-selection");
+        Stage(43, "read-blackhole-format");
         AVAudioFormat *source = [input outputFormatForBus:0];
+        Diagnostic(0, "INPUT_FORMAT: формат входа и целевого PCM",
+            @{@"source_channels":@(source.channelCount), @"source_rate":@(source.sampleRate),
+              @"target_channels":@1, @"target_rate":@16000});
         if (source.channelCount != 2 || source.sampleRate <= 0) @throw @"BLACKHOLE_FORMAT_INVALID";
+        Stage(44, "create-audio-converter");
         AVAudioFormat *target = [[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatFloat32
                                                               sampleRate:16000 channels:1 interleaved:NO];
         AVAudioConverter *converter = [[AVAudioConverter alloc] initFromFormat:source toFormat:target];
@@ -163,7 +249,9 @@ static int Audio(NSString *executable) {
         // Один выходной пакет соответствует непрерывным samples, не wall-clock callbacks.
         __block uint64_t samples = 0;
         __block bool bad = false;
+        __block int badCode = 0;
         std::mutex *outputMutex = &outputLock;
+        Stage(45, "install-input-tap");
         [input installTapOnBus:0 bufferSize:2048 format:source block:^(AVAudioPCMBuffer *buffer, AVAudioTime *when) {
             (void)when;
             std::lock_guard<std::mutex> lock(*outputMutex);
@@ -178,12 +266,19 @@ static int Audio(NSString *executable) {
                     if (supplied) { *state = AVAudioConverterInputStatus_NoDataNow; return nil; }
                     supplied = YES; *state = AVAudioConverterInputStatus_HaveData; return buffer;
                 }];
-            if (status == AVAudioConverterOutputStatus_Error || conversionError) { bad = true; return; }
+            if (status == AVAudioConverterOutputStatus_Error || conversionError) {
+                badCode = Diagnostic(60, "PCM_CONVERSION_FAILED: ошибка преобразования входного PCM", ErrorDetails(conversionError), "callback-convert");
+                bad = true; return;
+            }
             if (!converted.frameLength) return;
             uint32_t bytes = converted.frameLength * sizeof(float);
             double pts = samples / 16000.0;
             if (fwrite(&bytes, 1, 4, stdout) != 4 || fwrite(&pts, 1, 8, stdout) != 8
-                || fwrite(converted.floatChannelData[0], 1, bytes, stdout) != bytes || fflush(stdout)) { bad = true; return; }
+                || fwrite(converted.floatChannelData[0], 1, bytes, stdout) != bytes || fflush(stdout)) {
+                int savedErrno = errno;
+                badCode = Diagnostic(61, "PCM_STDOUT_FAILED: не записан пакет PCM", @{@"errno":@(savedErrno)}, "callback-write");
+                bad = true; return;
+            }
             samples += converted.frameLength;
         }];
         tapped = true;
@@ -191,50 +286,74 @@ static int Audio(NSString *executable) {
         // EOF/байт родителя останавливает запись даже при аварийном выходе Python.
         std::thread([] { getchar(); stopped.store(true); }).detach();
         fwrite("UCKPCM1\n", 1, 8, stdout); fflush(stdout);
-        if (![engine startAndReturnError:&error]) @throw @"BLACKHOLE_INPUT_FAILED";
+        Stage(46, "start-audio-engine");
+        if (![engine startAndReturnError:&error]) {
+            Diagnostic(46, "BLACKHOLE_INPUT_FAILED: AVAudioEngine не запустил вход", ErrorDetails(error));
+            @throw @"BLACKHOLE_INPUT_FAILED";
+        }
+        ObserveInput(input, blackhole, "after-engine-start");
+        Stage(47, "select-aggregate-output");
         SetOutput(aggregate);
         while (!stopped.load()) {
             [NSThread sleepForTimeInterval:0.05];
             std::lock_guard<std::mutex> lock(outputLock);
-            if (bad || !guard.running || DefaultOutput() != aggregate || BlackHole() != blackhole) {
-                result = 2; break;
-            }
+            // Сохранён прежний порядок и короткое замыкание четырёх проверок.
+            if (bad) { result = badCode; break; }
+            Stage(48, "check-restore-guard");
+            if (!guard.running) { result = Diagnostic(48, "RESTORE_GUARD_EXITED: процесс восстановления завершился во время захвата"); break; }
+            Stage(49, "check-default-output");
+            if (DefaultOutput() != aggregate) { result = Diagnostic(49, "OUTPUT_ROUTE_CHANGED: системный выход больше не является нашим маршрутом"); break; }
+            Stage(50, "check-blackhole-present");
+            if (BlackHole() != blackhole) { result = Diagnostic(50, "BLACKHOLE_CHANGED: устройство исчезло или изменилось"); break; }
         }
+        Stage(51, "stop-audio-engine");
         [engine stop];
+        Stage(52, "remove-input-tap");
         [input removeTapOnBus:0]; tapped = false;
         std::lock_guard<std::mutex> lock(outputLock);
-        if (bad) result = 2;
-    } @catch (...) { result = 2; }
+        if (bad) result = badCode;
+    } @catch (id exception) { result = ExceptionDiagnostic(exception); }
+      @catch (...) { result = Diagnostic(62, "AUDIO_UNKNOWN_EXCEPTION: неизвестное исключение аудиозахвата"); }
     @finally {
+        Stage(53, "cleanup-stop-engine");
         [engine stop];
+        Stage(54, "cleanup-remove-tap");
         if (tapped) [engine.inputNode removeTapOnBus:0];
+        Stage(55, "cleanup-close-guard-lease");
         [lease.fileHandleForWriting closeFile];
+        Stage(56, "cleanup-wait-guard");
         [guard waitUntilExit];
-        if (guard.terminationStatus != 0) result = 2;
+        if (guard.terminationStatus != 0) result = Diagnostic(57, "OUTPUT_RESTORE_FAILED: процесс восстановления вернул ошибку",
+            @{@"guard_returncode":@(guard.terminationStatus), @"prior_audio_code":@(result)});
     }
-    return result;
+    return Diagnostic(result, result == 0 ? "AUDIO_STOPPED: штатная остановка аудиопомощника" : "AUDIO_EXIT: завершение с ранее указанной ошибкой", nil, "audio-exit");
 }
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         @try {
-            if (argc < 2) return 2;
+            if (argc < 2) return Diagnostic(10, "COMMAND_MISSING: не указана команда помощника");
             NSString *command = @(argv[1]);
             if ([command isEqual:@"guard"]) return Guard();
             if ([command isEqual:@"status"]) {
+                role = "status";
+                Stage(13, "status-blackhole");
                 NSOperatingSystemVersion os = NSProcessInfo.processInfo.operatingSystemVersion;
                 NSMutableDictionary *state = [@{@"blackhole_installed":@(BlackHole() != 0), @"major":@(os.majorVersion),
                        @"backend":os.majorVersion < 13 ? @"blackhole-output" : @"screencapturekit-application"} mutableCopy];
                 // UID нужен только локальной CI-пробе; в обычный отчёт его не выводим.
                 if (argc == 3 && !strcmp(argv[2], "--route-details")) {
+                    Stage(14, "status-default-output");
                     state[@"default_output_uid"] = StringProperty(DefaultOutput(), kAudioDevicePropertyDeviceUID);
                 }
+                Stage(15, "status-json-output");
                 JSON(state);
-                return 0;
+                return Diagnostic(0, "STATUS_OK: состояние помощника записано");
             }
             if ([command isEqual:@"audio"] && argc == 3 && !strcmp(argv[2], "--consent-computer-output")) {
                 return Audio(NSBundle.mainBundle.executablePath ?: @(argv[0]));
             }
-            return 2;
-        } @catch (...) { fprintf(stderr, "MAC_AUDIO_FAILED\n"); return 2; }
+            return Diagnostic(11, "COMMAND_INVALID: неизвестная команда или отсутствует согласие на звук");
+        } @catch (id exception) { return ExceptionDiagnostic(exception); }
+          @catch (...) { return Diagnostic(16, "MAC_AUDIO_FAILED: неизвестное исключение верхнего уровня"); }
     }
 }
