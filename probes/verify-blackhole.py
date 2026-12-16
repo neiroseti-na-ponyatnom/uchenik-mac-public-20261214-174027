@@ -91,6 +91,64 @@ class Packets:
             wav.writeframes(pcm.tobytes())
 
 
+class HelperJournal:
+    """Наблюдаемые факты; неизвестную внутреннюю причину не угадывает."""
+
+    def __init__(self, output, args):
+        self.output = output
+        self.errors = []
+        # Только фиксированная команда helper, без окружения и секретов.
+        self.data = {'argv': list(map(str, args)), 'state': 'NOT_STARTED',
+                     'pid': None, 'returncode': None, 'parent_actions': [],
+                     'stderr_file': 'helper.stderr', 'internal_reason': 'NOT_OBSERVED'}
+
+    def record(self, **values):
+        self.data.update(values)
+        try:
+            (self.output / 'helper-lifecycle.json').write_text(
+                json.dumps(self.data, ensure_ascii=False, indent=2), encoding='utf-8')
+        except OSError as exc:
+            self.errors.append({'type': type(exc).__name__, 'errno': exc.errno})
+
+    def parent_action(self, action, process):
+        self.data['parent_actions'].append({'action': action,
+                                            'returncode_before_action': process.poll()})
+        self.record()
+
+    def exit_origin(self, code):
+        actions = self.data['parent_actions']
+        if any(a['returncode_before_action'] is None for a in actions):
+            return 'NORMAL_STOP_REQUESTED' if actions[0]['action'] == 'normal-stop-stdin' else 'CLEANUP_STOP_REQUESTED'
+        return 'SELF_EXIT' if code is not None else 'NOT_OBSERVED'
+
+    def finish(self, process, packets, failure, stage):
+        code = None
+        if process is not None:
+            try:
+                code = process.poll()
+            except OSError as exc:
+                self.errors.append({'type': type(exc).__name__, 'errno': exc.errno})
+        path = self.output / 'helper.stderr'
+        try:
+            raw = path.read_bytes() if path.exists() else b''
+        except OSError as exc:
+            raw = b''
+            self.errors.append({'type': type(exc).__name__, 'errno': exc.errno})
+        reason = ('UNKNOWN_SILENT_EXIT' if code not in (None, 0) and not raw else
+                  'STDERR_AVAILABLE' if raw else 'NO_INTERNAL_ERROR_REPORTED')
+        if self.data['state'] == 'SPAWN_FAILED':
+            reason = 'SPAWN_FAILED'
+        self.record(state='FINISHED' if code is not None else self.data['state'],
+                    exit_origin=self.exit_origin(code),
+                    returncode=code, signal=-code if code is not None and code < 0 else None,
+                    stdin_closed=bool(process and process.stdin and process.stdin.closed),
+                    pcm_header=packets.header, captured_packets=packets.count,
+                    captured_samples=len(packets.samples), pending_protocol_bytes=len(packets.buffer),
+                    primary_failure=failure, final_stage=stage, internal_reason=reason,
+                    stderr_bytes=len(raw), stderr_text=raw[:16384].decode('utf-8', errors='replace'),
+                    stderr_truncated=len(raw) > 16384)
+
+
 # Наблюдатель компилируется отдельно от app и только читает системные CoreAudio API.
 OBSERVER = r'''
 #import <Foundation/Foundation.h>
@@ -162,10 +220,18 @@ def main(app, fixture, output):
     failure = None
     stop_sent = False
     command_index = 0
+    helper_args = [helper, 'audio', '--consent-computer-output']
+    journal = HelperJournal(output, helper_args)
 
     def event(name, **data):
         report['timeline'].append({'seconds': round(time.monotonic() - start, 3), 'event': name, **data})
-        (output / 'blackhole-route.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
+        try:
+            (output / 'blackhole-route.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
+        except OSError as exc:
+            report.setdefault('evidence_errors', []).append({'type': type(exc).__name__, 'errno': exc.errno})
+
+    def cleanup_error(label, exc):
+        report.setdefault('cleanup_errors', []).append({'process': label, 'error': type(exc).__name__})
 
     def run(args, label, check=True, timeout=20):
         nonlocal command_index
@@ -197,10 +263,19 @@ def main(app, fixture, output):
         assert result.returncode == 0 and available, f'Проверка системных окон не завершена: {reason or parsed.get("remaining", [])}'
 
     def launch(args, tag, pipe=False):
-        stderr = (output / (tag + '.stderr')).open('wb'); log_handles.append(stderr)
-        stdout = subprocess.PIPE if pipe else (output / (tag + '.stdout')).open('wb')
-        if not pipe: log_handles.append(stdout)
-        p = subprocess.Popen(list(map(str, args)), stdin=subprocess.PIPE, stdout=stdout, stderr=stderr)
+        if tag == 'helper':
+            journal.record(state='STARTING', launch_stage=report['stage'])
+        try:
+            stderr = (output / (tag + '.stderr')).open('wb'); log_handles.append(stderr)
+            stdout = subprocess.PIPE if pipe else (output / (tag + '.stdout')).open('wb')
+            if not pipe: log_handles.append(stdout)
+            p = subprocess.Popen(list(map(str, args)), stdin=subprocess.PIPE, stdout=stdout, stderr=stderr)
+        except OSError as exc:
+            if tag == 'helper':
+                journal.record(state='SPAWN_FAILED', spawn_error={'type': type(exc).__name__, 'errno': exc.errno})
+            raise
+        if tag == 'helper':
+            journal.record(state='RUNNING', pid=p.pid)
         event('spawn', label=tag, pid=p.pid)
         return p
 
@@ -237,7 +312,9 @@ def main(app, fixture, output):
             data = os.read(key.fileobj.fileno(), 65536)
             if not data:
                 selector.unregister(key.fileobj)
-                event('helper_eof', packets=packets.count, stop_sent=stop_sent, returncode=child.poll())
+                code = child.poll()
+                journal.record(eof={'packets': packets.count, 'stop_sent': stop_sent, 'returncode': code})
+                event('helper_eof', packets=packets.count, stop_sent=stop_sent, returncode=code)
                 if not stop_sent:
                     raise AssertionError('EOF до окончания звуковой пробы')
             else:
@@ -276,7 +353,7 @@ def main(app, fixture, output):
         assert player.wait(timeout=duration + 10) == 0
         restore('after-direct-control')
         report['stage'] = 'helper-ready'
-        child = launch([helper, 'audio', '--consent-computer-output'], 'helper', pipe=True)
+        child = launch(helper_args, 'helper', pipe=True)
         selector.register(child.stdout, selectors.EVENT_READ)
         prompt_check()
         limit = time.monotonic() + 25
@@ -331,6 +408,7 @@ def main(app, fixture, output):
         report['after_playback'] = observe(child.pid)
         report['stage'] = 'stop-and-drain'
         stop_sent = True
+        journal.parent_action('normal-stop-stdin', child)
         child.stdin.close()
         limit = time.monotonic() + 10
         while time.monotonic() < limit and selector.get_map():
@@ -357,26 +435,33 @@ def main(app, fixture, output):
         assert normalized == 'я тебя люблю' and heard['ok'] and heard['asr_calls'] > 0, 'Фраза не дошла через BlackHole целиком'
         report.update(status='PASS', production_vad_asr='PASS', attribution='NO_FAILURE', text=heard['text'],
                       whole_chunk_gate_verified=heard['ok'], asr_calls=heard['asr_calls'])
-    except Exception as exc:
+    except BaseException as exc:
         failure = exc
         report['failure'] = {'type': type(exc).__name__, 'message': str(exc), 'stage': report['stage']}
         if report['stage'] == 'production-vad-asr': report['production_vad_asr'] = 'FAIL'
         event('failure', **report['failure'])
     finally:
         if child is not None and child.stdin and not child.stdin.closed:
-            child.stdin.close()
+            try:
+                journal.parent_action('cleanup-close-stdin', child)
+                child.stdin.close()
+            except Exception as exc:
+                cleanup_error('helper-stdin', exc)
         stop_sent = True
         drain_until = time.monotonic() + 5
         try:
             while selector.get_map() and time.monotonic() < drain_until:
                 pump(.05)
-        except Exception as exc:
+        except BaseException as exc:
             report['drain_error'] = type(exc).__name__
         report['captured_packets'] = packets.count
         report['captured_samples'] = len(packets.samples)
         report['pending_protocol_bytes'] = len(packets.buffer)
-        packets.save(output / 'blackhole-captured.wav')
-        if packets.samples: report['native_levels'] = levels([packets.samples])
+        try:
+            packets.save(output / 'blackhole-captured.wav')
+            if packets.samples: report['native_levels'] = levels([packets.samples])
+        except Exception as exc:
+            cleanup_error('pcm-save', exc)
         report['processes'] = {}
         # Отдельно прибираем только собственные процессы, не скрывая первоначальный отказ.
         for label, proc in [('player', player), ('recorder', recorder), ('helper', child)]:
@@ -386,19 +471,30 @@ def main(app, fixture, output):
                     if proc.stdin and not proc.stdin.closed: proc.stdin.close()
                     if label != 'helper': proc.terminate()
                     try: proc.wait(timeout=5)
-                    except subprocess.TimeoutExpired: proc.kill(); proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        if label == 'helper': journal.parent_action('cleanup-kill', proc)
+                        proc.kill(); proc.wait(timeout=5)
                 report['processes'][label] = {'pid': proc.pid, 'returncode': proc.returncode}
             except Exception as exc:
-                report.setdefault('cleanup_errors', []).append({'process': label, 'error': type(exc).__name__})
-        selector.close()
+                cleanup_error(label, exc)
+        try:
+            selector.close()
+        except Exception as exc:
+            cleanup_error('selector', exc)
         try:
             restore('final')
             report['route_restored'] = original_uid is not None and all(c['uid_matches'] for c in restore_checks)
         except Exception as exc:
             report['restore_error'] = type(exc).__name__ + ': ' + str(exc)
         report['restore_checks'] = restore_checks
-        for handle in log_handles: handle.close()
-        if not report['route_restored'] or report.get('cleanup_errors'): report['status'] = 'FAIL'
+        for handle in log_handles:
+            try: handle.close()
+            except Exception as exc: cleanup_error('log-close', exc)
+        journal.finish(child, packets, report.get('failure'), report['stage'])
+        report['helper_diagnostics'] = journal.data
+        if journal.errors: report['journal_errors'] = journal.errors
+        if (not report['route_restored'] or report.get('cleanup_errors') or report.get('evidence_errors')
+                or journal.errors): report['status'] = 'FAIL'
         event('finished', status=report['status'])
     if failure: raise failure
     assert report['status'] == 'PASS', 'Не завершено восстановление стенда'

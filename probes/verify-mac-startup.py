@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import socket
+import socketserver
 import subprocess
 import sys
 import tempfile
@@ -14,7 +15,32 @@ import time
 import urllib.request
 
 
-def fixture():
+def loopback_server(address, handler):
+    # Тот же приём, что в uchenik.server.LoopbackServer, без импорта ядра.
+    # HTTPServer.server_bind иначе вызывает getfqdn даже для 127.0.0.1.
+    if address[0] != '127.0.0.1':
+        raise ValueError('Стенд слушает только буквальный 127.0.0.1')
+
+    class LoopbackServer(http.server.ThreadingHTTPServer):
+        address_family = socket.AF_INET
+
+        def server_bind(self):
+            socketserver.TCPServer.server_bind(self)
+            self.server_name = '127.0.0.1'
+            self.server_port = self.server_address[1]
+
+    return LoopbackServer(address, handler)
+
+
+def loopback_open(request, timeout):
+    # Локальная приёмка не должна попадать в прокси из окружения runner.
+    return urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=timeout)
+
+
+def fixture(server_factory=None):
+    # Фабрика — существующая точка подмены HTTP в закрытом contract test.
+    # Реальный CLI ниже всегда передаёт DNS-free loopback_server.
+    server_factory = server_factory or http.server.ThreadingHTTPServer
     # Только тестовый sidecar в отдельной подписанной копии app.
     mode = os.environ['UCHENIK_STARTUP_CASE']
     Path(os.environ['UCHENIK_HOME'], 'fixture-started').write_text('started')
@@ -41,13 +67,15 @@ def fixture():
             threading.Thread(target=server.shutdown, daemon=True).start()
         def log_message(self, *args):
             pass
-    server = http.server.ThreadingHTTPServer(('127.0.0.1', 8765), Handler)
-    server.serve_forever()
-    server.server_close()
+    server = server_factory(('127.0.0.1', 8765), Handler)
+    try:
+        server.serve_forever()
+    finally:
+        server.server_close()
 
 
 if len(sys.argv) == 2 and sys.argv[1] == '--fixture':
-    fixture()
+    fixture(loopback_server)
     raise SystemExit(0)
 
 def canonical_test_folder(folder):
@@ -227,40 +255,6 @@ def dismiss_local_network_prompt(allow_microphone=False):
             'observer_status': status, 'verified_absent': verified}
 
 
-def prepare_network_prompt(output):
-    # Тот же Python заранее открывает только loopback; интернет не используется.
-    ready = output / 'network-preparation.ready'
-    child = subprocess.Popen([sys.executable, '-I', str(Path(__file__).resolve()),
-                              '--prepare-network-child', str(ready)],
-                             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    result = {'status': 'FAIL', 'pid': child.pid}
-    try:
-        prompt_deadline = time.monotonic() + 25
-        while not ready.exists():
-            assert child.poll() is None, 'Подготовительный Python завершился'
-            assert time.monotonic() < prompt_deadline, 'Таймаут подготовки локального слушателя'
-            check = dismiss_local_network_prompt()
-            result['prompt_check'] = check
-            assert prompt_allows_execution(check), 'Не выполнена подготовительная проверка окон'
-            time.sleep(.1)
-        result['prompt_check'] = dismiss_local_network_prompt()
-        assert prompt_allows_execution(result['prompt_check']), 'Не закрыт запрос подготовительного Python'
-        result['status'] = 'PASS' if result['prompt_check']['verified_absent'] else result['prompt_check']['observer_status']
-        return result
-    finally:
-        child.stdin.close()
-        try:
-            child.wait(timeout=3)
-        except subprocess.TimeoutExpired:
-            child.terminate()
-            try:
-                child.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                child.kill(); child.wait(timeout=2)
-        result['returncode'] = child.returncode
-        (output / 'network-preparation.json').write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
-
-
 def checked_screenshot(image, case, key):
     check = dismiss_local_network_prompt()
     case[key] = check
@@ -275,15 +269,6 @@ def checked_screenshot(image, case, key):
                                          'WARN' if allowed and 'WARN' in {check.get('observer_status'), after.get('observer_status')} else
                                          'UNAVAILABLE' if allowed else 'FAILED')
     assert allowed, 'Системный запрос остался или проверка окон завершилась ошибкой'
-
-
-if len(sys.argv) == 3 and sys.argv[1] == '--prepare-network-child':
-    with socket.socket() as listener:
-        listener.bind(('127.0.0.1', 0))
-        listener.listen(1)
-        Path(sys.argv[2]).write_text('ready')
-        sys.stdin.buffer.read(1)
-    raise SystemExit(0)
 
 
 if len(sys.argv) >= 2 and sys.argv[1] == '--prompt-check':
@@ -384,7 +369,8 @@ try:
                              capture_output=True, timeout=15)
     report['launcher_control'] = dict(fixture_diagnostics(control_home), exit_code=control.returncode)
     assert control.returncode == 0 and report['launcher_control']['fixture_started'], 'Прямой запуск fixture не работает'
-    report['network_preparation'] = prepare_network_prompt(output)
+    report['network_preparation'] = {'status': 'NOT_NEEDED', 'listener_started': False,
+                                     'reason': 'HTTP fixture использует только loopback без DNS'}
     for mode in selected_cases:
         with socket.socket() as sock:
             assert sock.connect_ex(('127.0.0.1', 8765)) != 0, 'Порт занят до изолированной проверки'
@@ -408,7 +394,7 @@ try:
                     self.send_response(403); self.end_headers()
                 def log_message(self, *args):
                     pass
-            foreign = http.server.ThreadingHTTPServer(('127.0.0.1', 8765), Foreign)
+            foreign = loopback_server(('127.0.0.1', 8765), Foreign)
             threading.Thread(target=foreign.serve_forever, daemon=True).start()
         log_path = output / (mode + '.log')
         case['prompt_before_launch'] = dismiss_local_network_prompt()
@@ -442,7 +428,7 @@ try:
                     case.update(startup_state=state, startup_seconds=elapsed)
                     case.update(fixture_diagnostics(home))
                     if mode == 'late-ready' and state == 'ready':
-                        with urllib.request.urlopen('http://127.0.0.1:8765/', timeout=5) as response:
+                        with loopback_open('http://127.0.0.1:8765/', timeout=5) as response:
                             case['html_charset'] = response.headers.get_content_charset()
                             case['html_utf8_text_verified'] = 'Учебная проверка позднего запуска' in response.read().decode('utf-8')
                         assert case['html_charset'] == 'utf-8' and case['html_utf8_text_verified'], 'Неверная кодировка тестовой страницы'
@@ -480,10 +466,10 @@ try:
             case.update(fixture_diagnostics(home))
             if mode == 'late-ready':
                 try:
-                    with urllib.request.urlopen('http://127.0.0.1:8765/health', timeout=2) as response:
+                    with loopback_open('http://127.0.0.1:8765/health', timeout=2) as response:
                         own_fixture = json.load(response).get('instance_id') == 'synthetic-startup-test'
                     if own_fixture:
-                        with urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:8765/stop-fixture', data=b'', method='POST'), timeout=2):
+                        with loopback_open(urllib.request.Request('http://127.0.0.1:8765/stop-fixture', data=b'', method='POST'), timeout=2):
                             pass
                 except OSError:
                     pass
