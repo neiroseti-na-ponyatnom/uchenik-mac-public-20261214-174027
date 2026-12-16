@@ -16,7 +16,7 @@
 #include <cerrno>
 #include <vector>
 
-// Только диагностика: условия работы, PCM stdout и восстановление не меняются.
+// Диагностика отказов; PCM stdout и восстановление маршрута сохраняются.
 static const char *role = "main";
 static thread_local const char *phase = "dispatch";
 static thread_local int phaseCode = 12;
@@ -236,9 +236,14 @@ static int Audio(NSString *executable) {
                                    kAudioUnitScope_Global, 0, &blackhole, sizeof(blackhole)), "input-device-set");
         ObserveInput(input, blackhole, "after-device-selection");
         Stage(43, "read-blackhole-format");
-        AVAudioFormat *source = [input outputFormatForBus:0];
-        Diagnostic(0, "INPUT_FORMAT: формат входа и целевого PCM",
+        // После прямого выбора AudioUnit outputFormat может оставаться от прежнего
+        // устройства. У input node нет аппаратного преобразования: tap и converter
+        // должны использовать текущий аппаратный формат входного scope.
+        AVAudioFormat *source = [input inputFormatForBus:0];
+        AVAudioFormat *nodeOutput = [input outputFormatForBus:0];
+        Diagnostic(0, "INPUT_FORMAT: аппаратный вход, выход узла и целевой PCM",
             @{@"source_channels":@(source.channelCount), @"source_rate":@(source.sampleRate),
+              @"node_output_channels":@(nodeOutput.channelCount), @"node_output_rate":@(nodeOutput.sampleRate),
               @"target_channels":@1, @"target_rate":@16000});
         if (source.channelCount != 2 || source.sampleRate <= 0) @throw @"BLACKHOLE_FORMAT_INVALID";
         Stage(44, "create-audio-converter");
