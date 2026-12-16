@@ -301,17 +301,8 @@ jobs:
           brew install --force-bottle switchaudio-osx
           brew list --versions switchaudio-osx > mac-evidence/audio-tools-versions.txt
           if [[ "$(uname -m)" == x86_64 ]]; then
-            # Evermeet Intel 9.1: detached GPG signature verified before pinning this SHA.
-            # Primary signing key: 20F6EA3E0CFD6B4C53447A73476C4B611A660874.
-            archive="$RUNNER_TEMP/ffmpeg-9.1.zip"
-            curl --fail --location --connect-timeout 15 --max-time 90 https://evermeet.cx/ffmpeg/ffmpeg-9.1.zip -o "$archive"
-            echo '9962f7b3c01af9ac89673c91df9ef998343a280ac0857c295e2d2a301820598a  '"$archive" | shasum -a 256 -c - | tee mac-evidence/ffmpeg-sha256-check.txt
+            bash probes/install-intel-ffmpeg.sh mac-evidence
             bin="$RUNNER_TEMP/uchenik-audio-tools"
-            mkdir -p "$bin"
-            unzip -j "$archive" ffmpeg -d "$bin"
-            chmod +x "$bin/ffmpeg"
-            file "$bin/ffmpeg" | tee mac-evidence/ffmpeg-architecture.txt
-            grep -F x86_64 mac-evidence/ffmpeg-architecture.txt
             export PATH="$bin:$PATH"
             printf '%s\n' "$bin" >> "$GITHUB_PATH"
           else

@@ -8,6 +8,7 @@ import hashlib
 import json
 import math
 import os
+import platform
 import selectors
 import struct
 import subprocess
@@ -201,6 +202,55 @@ int main(int argc,char **argv) { @autoreleasepool {
 '''
 
 
+def verify_runtime_input(runtime, pid, machine, stderr_path):
+    """Резерв только для пустого ProcessObjectList на ARM, не для неверного входа."""
+    result = {'status': 'UNVERIFIED', 'source': 'external-coreaudio', 'helper_devices': []}
+    actual = [p for p in runtime.get('processes', []) if p.get('pid') == pid and p.get('running_input') is True]
+    if runtime.get('scan_complete') is not True:
+        return result
+    if any(d.get('uid') == BLACKHOLE_UID for p in actual for d in p.get('devices', [])):
+        result['status'] = 'PASS'
+        return result
+    if machine not in ('arm64', 'aarch64') or len(actual) != 1 or actual[0].get('devices') != []:
+        return result
+    result['source'] = 'helper-audiounit-readback'
+    try:
+        lines = stderr_path.read_text(encoding='utf-8').splitlines()
+    except (OSError, UnicodeError):
+        return result
+    observations = []
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except (ValueError, TypeError):
+            # Незавершённая строка stderr не подтверждает выбранное устройство.
+            return result
+        if not isinstance(row, dict):
+            return result
+        if row.get('role') != 'audio' or row.get('pid') != pid:
+            continue
+        if row.get('code') != 0:
+            return result
+        if row.get('reason') == 'INPUT_DEVICE_OBSERVATION: фактическое устройство AudioUnit':
+            details = row.get('details')
+            if not isinstance(details, dict):
+                return result
+            device_id = details.get('actual_id')
+            if (type(device_id) is not int or device_id <= 0
+                    or details.get('expected_id') != device_id
+                    or details.get('readback_osstatus') != 0
+                    or details.get('actual_uid') != BLACKHOLE_UID
+                    or details.get('expected_uid') != BLACKHOLE_UID):
+                return result
+            observations.append(row)
+    if not observations or observations[-1].get('stage') != 'after-engine-start':
+        return result
+    row = observations[-1]
+    result.update(status='PASS', helper_pid=pid, helper_stage=row['stage'],
+                  helper_devices=[{'id': row['details']['actual_id'], 'uid': row['details']['actual_uid']}])
+    return result
+
+
 def main(app, fixture, output):
     output.mkdir(parents=True, exist_ok=True)
     helper = app / 'Contents/MacOS/_internal/macos/uchenik-mac-legacy'
@@ -373,11 +423,12 @@ def main(app, fixture, output):
         else:
             raise AssertionError('Не получена готовность PCM и штатного маршрута')
         runtime = observe(child.pid); report['before_playback'] = runtime
-        actual = [p for p in runtime.get('processes', []) if p['pid'] == child.pid and p['running_input']]
-        verified = runtime['scan_complete'] and any(d['uid'] == BLACKHOLE_UID for p in actual for d in p['devices'])
-        report['input_runtime_verification'] = 'PASS' if verified else 'UNVERIFIED'
+        assert child.poll() is None, 'Аудиопомощник завершился перед проверкой входа'
+        verification = verify_runtime_input(runtime, child.pid, platform.machine(), output / 'helper.stderr')
+        report['input_runtime_evidence'] = verification
+        report['input_runtime_verification'] = verification['status']
         report['expected_input_uid'] = BLACKHOLE_UID
-        assert verified, 'Не подтверждён вход BlackHole у PID помощника'
+        assert child.poll() is None and verification['status'] == 'PASS', 'Не подтверждён вход BlackHole у PID помощника'
         assert runtime['default_output']['uid'] == stable_uid
         assert BLACKHOLE_UID in runtime.get('output_subdevice_uids', []), 'BlackHole отсутствует в штатном маршруте'
         recorder = record('application-route')
@@ -420,6 +471,8 @@ def main(app, fixture, output):
         packets.save(output / 'blackhole-captured.wav')
         report['native_levels'] = levels([packets.samples])
         assert report['native_levels'][0]['peak'] > .01, 'В BlackHole пришла только тишина'
+        report['playback_native_levels'] = levels([packets.samples[samples_at_play:]])
+        assert report['playback_native_levels'][0]['peak'] > .01, 'После начала WAV помощник записал только тишину'
         report['stage'] = 'production-vad-asr'
         env = {k: v for k, v in os.environ.items() if not (k.endswith('API_KEY') or k in {'GH_TOKEN', 'GITHUB_TOKEN', 'ANTHROPIC_AUTH_TOKEN'})}
         with tempfile.TemporaryDirectory(prefix='uchenik-blackhole-profile-') as home:
