@@ -446,6 +446,8 @@ static int Audio(NSString *executable, bool observeRouting = false) {
     }
     return Diagnostic(result, result == 0 ? "AUDIO_STOPPED: штатная остановка аудиопомощника" : "AUDIO_EXIT: завершение с ранее указанной ошибкой", nil, "audio-exit");
 }
+#include "capture-input.mm"
+
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         @try {
@@ -469,7 +471,8 @@ int main(int argc, const char *argv[]) {
             }
             if ([command isEqual:@"audio"] && (argc == 3 || (argc == 4 && !strcmp(argv[3], "--observe-routing")))
                 && !strcmp(argv[2], "--consent-computer-output")) {
-                return Audio(NSBundle.mainBundle.executablePath ?: @(argv[0]), argc == 4);
+                NSString *executable = NSBundle.mainBundle.executablePath ?: @(argv[0]);
+                return argc == 4 ? Audio(executable, true) : InputAudio(executable);
             }
             return Diagnostic(11, "COMMAND_INVALID: неизвестная команда или отсутствует согласие на звук");
         } @catch (id exception) { return ExceptionDiagnostic(exception); }

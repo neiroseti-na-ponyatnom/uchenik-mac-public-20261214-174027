@@ -257,6 +257,20 @@ jobs:
         run: |
           set -euo pipefail
           python probes/verify-mac-startup.py /Applications/Ученик.app mac-evidence/startup --case late-ready
+      - name: Capture live application WAV through production ScreenCaptureKit
+        id: sck
+        timeout-minutes: 6
+        if: ${{ !cancelled() && steps.native.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "$RUNNER_TEMP/uchenik-tcc-grant.sh"
+          helper_path="$(python -I -c 'from pathlib import Path; print(Path("/Applications/Ученик.app/Contents/MacOS/_internal/macos/uchenik-mac-capture").resolve(strict=True))')"
+          grant_tcc kTCCServiceScreenCapture "$helper_path" 1 >> mac-evidence/tcc-grants.txt
+          grant_tcc kTCCServiceScreenCapture app.uchenik.core 0 >> mac-evidence/tcc-grants.txt
+          python probes/verify-sck.py /Applications/Ученик.app core/tests/fixtures/ru-short.wav mac-evidence/screencapturekit
+      # На macOS 15 ниже только дополнительная legacy-диагностика, не приёмка macOS 12.
+      # Проверки звука, frozen ASR и восстановления BlackHole сохранены без послаблений.
       - name: Install external official BlackHole package for CI only
         id: blackhole
         if: ${{ !cancelled() && steps.native.outcome == 'success' }}

@@ -270,7 +270,12 @@ def verify_live_routing(rows, expected_route):
     assert wav, 'Нет живого замера устройств во время WAV'
     for r in wav:
         assert r.get('engine_running') is True, 'Аудиодвижок остановлен во время WAV'
-        for unit in ['input_unit', 'output_unit']:
+        units = ['input_unit'] if r.get('capture_topology') == 'input-only-auhal' else ['input_unit', 'output_unit']
+        if r.get('capture_topology') == 'input-only-auhal':
+            output = r.get('output_unit', {})
+            assert output.get('readback_osstatus') == 0 and output.get('enabled') == 0, 'Выходной writer BlackHole не отключён'
+            assert r.get('tap_callbacks', 0) > 0 and 0 <= r.get('last_callback_age_seconds', 99) < 2, 'Входной AUHAL перестал выдавать PCM'
+        for unit in units:
             actual = r.get(unit, {})
             assert actual.get('readback_osstatus') == 0 and actual.get('device', {}).get('uid') == BLACKHOLE_UID, 'Узел движка ушёл с BlackHole во время WAV'
         assert r.get('system_output', {}).get('uid') == expected_route, 'WAV проигрывается не в штатный маршрут'
