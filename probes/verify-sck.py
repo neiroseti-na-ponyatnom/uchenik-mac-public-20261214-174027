@@ -191,13 +191,11 @@ def main(app, fixture, output):
         play.write_text('play', encoding='ascii')
         report['stage'] = 'playback'
         event('playback-start', samples=before, packets=packets.count)
-        next_identity = playback_at + 2
+        # Пока захват активен, не запускаем другие процессы ScreenCaptureKit.
+        # Полная identity проверена до старта и будет проверена после остановки.
         while time.monotonic() - playback_at < duration + 3:
             pump()
             assert child.poll() is None and player.poll() is None, 'Источник или SCK завершились во время WAV'
-            if time.monotonic() >= next_identity:
-                assert json.loads(run([helper, 'identity', identity], 'identity-during')) == native
-                next_identity = time.monotonic() + 3
         assert finished.exists(), 'Проигрыватель не подтвердил завершение WAV'
         assert (len(packets.samples) - before) / 16000 >= duration, 'Запись короче исходного WAV'
         report['stage'] = 'stop-and-drain'
