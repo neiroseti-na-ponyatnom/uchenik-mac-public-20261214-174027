@@ -327,7 +327,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python probes/verify-blackhole.py /Applications/Ученик.app core/tests/fixtures/ru-short.wav mac-evidence/blackhole
+          # Один workflow: диагностический WAV старого маршрута, затем строгая проверка исправления.
+          set +e
+          python probes/verify-blackhole.py /Applications/Ученик.app core/tests/fixtures/ru-short.wav mac-evidence/blackhole-before --observe-routing > mac-evidence/blackhole-before.log 2>&1
+          before_exit=$?
+          printf '%s\n' "$before_exit" > mac-evidence/blackhole-before.exit-code.txt
+          set -e
+          python probes/verify-blackhole.py /Applications/Ученик.app core/tests/fixtures/ru-short.wav mac-evidence/blackhole --live-routing
       - uses: actions/upload-artifact@v4
         if: always()
         with:

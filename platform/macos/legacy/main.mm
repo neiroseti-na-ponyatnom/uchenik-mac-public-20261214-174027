@@ -12,6 +12,7 @@
 #include <csignal>
 #include <cstdio>
 #include <mutex>
+#include <memory>
 #include <thread>
 #include <unistd.h>
 #include <cerrno>
@@ -161,6 +162,8 @@ static int Guard() {
 }
 static std::atomic<bool> stopped(false);
 static void StopSignal(int) { stopped.store(true); }
+static volatile sig_atomic_t wavCheckpoint = 0;
+static void RoutingSignal(int) { wavCheckpoint = 1; }
 
 // Readback не выбирает устройство и не влияет на успешность захвата.
 static void ObserveInput(AVAudioInputNode *input, AudioDeviceID expected, const char *at) {
@@ -176,7 +179,38 @@ static void ObserveInput(AVAudioInputNode *input, AudioDeviceID expected, const 
     } @catch (...) { Diagnostic(0, "INPUT_OBSERVATION_UNAVAILABLE: диагностическое чтение недоступно", nil, at); }
 }
 
-static int Audio(NSString *executable) {
+// Полный readback выполняется в управляющем потоке, не в real-time callback.
+static NSDictionary *DeviceEvidence(AudioDeviceID device) {
+    auto address = Address(kAudioAggregateDevicePropertyFullSubDeviceList);
+    CFArrayRef subdevices = nullptr;
+    UInt32 bytes = sizeof(subdevices);
+    OSStatus status = AudioObjectGetPropertyData(device, &address, 0, nullptr, &bytes, &subdevices);
+    NSArray *uids = status == noErr && subdevices ? CFBridgingRelease(subdevices) : @[];
+    return @{@"id":@(device), @"uid":StringProperty(device, kAudioDevicePropertyDeviceUID),
+        @"input_channels":@(Channels(device, kAudioDevicePropertyScopeInput)),
+        @"output_channels":@(Channels(device, kAudioDevicePropertyScopeOutput)), @"subdevice_uids":uids};
+}
+static NSDictionary *UnitEvidence(AudioUnit unit) {
+    AudioDeviceID device = kAudioObjectUnknown;
+    UInt32 bytes = sizeof(device);
+    OSStatus status = AudioUnitGetProperty(unit, kAudioOutputUnitProperty_CurrentDevice,
+        kAudioUnitScope_Global, 0, &device, &bytes);
+    return @{@"readback_osstatus":@(status), @"device":DeviceEvidence(device)};
+}
+static void ObserveRouting(AVAudioEngine *engine, AudioDeviceID route, AudioDeviceID blackhole,
+                           uint64_t callbacks, double lastCallbackAge, unsigned changes, bool wav) {
+    AVAudioFormat *tap = [engine.inputNode outputFormatForBus:0];
+    Diagnostic(0, "LIVE_ROUTING: вход tap и выход во время работающего помощника",
+        @{@"trigger":wav ? @"wav-checkpoint" : @"periodic", @"uptime":@(NSProcessInfo.processInfo.systemUptime),
+          @"engine_running":@(engine.running), @"input_unit":UnitEvidence(engine.inputNode.audioUnit),
+          @"output_unit":UnitEvidence(engine.outputNode.audioUnit), @"system_output":DeviceEvidence(DefaultOutput()),
+          @"expected_route":DeviceEvidence(route), @"expected_capture":DeviceEvidence(blackhole),
+          @"tap_channels":@(tap.channelCount), @"tap_rate":@(tap.sampleRate),
+          @"tap_callbacks":@(callbacks), @"last_callback_age_seconds":@(lastCallbackAge),
+          @"configuration_changes":@(changes)}, "live-routing");
+}
+
+static int Audio(NSString *executable, bool observeRouting = false) {
     role = "audio";
     // Проверяем эффективное разрешение процесса, а не только строку в TCC.db.
     // Не вызываем диалог автоматически и не включаем личный микрофон.
@@ -221,14 +255,16 @@ static int Audio(NSString *executable) {
     [lease.fileHandleForWriting writeData:state];
     [lease.fileHandleForWriting writeData:[@"\n" dataUsingEncoding:NSUTF8StringEncoding]];
     AudioDeviceID aggregate = kAudioObjectUnknown;
-    Stage(36, "create-audio-engine");
-    AVAudioEngine *engine = [AVAudioEngine new];
+    AVAudioEngine *engine = nil;
+    id configurationObserver = nil;
+    auto changeCounter = std::make_shared<std::atomic<unsigned>>(0);
     bool tapped = false;
     int result = 0;
     std::mutex outputLock;
     __block uint64_t tapFrames = 0, tapCallbacks = 0;
     __block double rawPeak0 = 0, rawPeak1 = 0, convertedPeak = 0;
     __block bool rawFloatObserved = false;
+    __block double lastCallback = NSProcessInfo.processInfo.systemUptime;
     @try {
         Stage(37, "describe-aggregate-output");
         NSDictionary *description = @{
@@ -244,6 +280,22 @@ static int Audio(NSString *executable) {
         };
         Stage(40, "create-aggregate-output");
         Check(AudioHardwareCreateAggregateDevice((__bridge CFDictionaryRef)description, &aggregate), "aggregate-create");
+        // Сначала фиксируем системный маршрут WAV, затем создаём движок.
+        // Его собственные вход/выход работают на одном BlackHole: иначе AVAudioEngine
+        // может собрать CADefaultDeviceAggregate и перезапустить или остановить tap.
+        if (!observeRouting) SetOutput(aggregate);
+        Stage(36, "create-audio-engine");
+        engine = [AVAudioEngine new];
+        configurationObserver = [NSNotificationCenter.defaultCenter
+            addObserverForName:AVAudioEngineConfigurationChangeNotification object:engine queue:nil
+            usingBlock:^(NSNotification *notification) { (void)notification; changeCounter->fetch_add(1); }];
+        Diagnostic(0, "ROUTING_MODE: режим привязки аудиодвижка",
+            @{@"mode":observeRouting ? @"observe-original" : @"pinned-blackhole-io"});
+        if (!observeRouting) {
+            Stage(64, "set-engine-output-device");
+            Check(AudioUnitSetProperty(engine.outputNode.audioUnit, kAudioOutputUnitProperty_CurrentDevice,
+                kAudioUnitScope_Global, 0, &blackhole, sizeof(blackhole)), "engine-output-device-set");
+        }
         // Вход выбирается по device ID, без изменения default input/личного микрофона.
         Stage(41, "obtain-engine-input-node");
         AVAudioInputNode *input = engine.inputNode;
@@ -278,6 +330,7 @@ static int Audio(NSString *executable) {
             std::lock_guard<std::mutex> lock(*outputMutex);
             if (bad) return;
             ++tapCallbacks; tapFrames += buffer.frameLength;
+            lastCallback = NSProcessInfo.processInfo.systemUptime;
             // Только числовой замер: содержание звука в журнал не попадает.
             if (buffer.format.commonFormat == AVAudioPCMFormatFloat32 && buffer.floatChannelData) {
                 rawFloatObserved = true;
@@ -322,6 +375,7 @@ static int Audio(NSString *executable) {
         }];
         tapped = true;
         signal(SIGTERM, StopSignal); signal(SIGINT, StopSignal); signal(SIGPIPE, SIG_IGN);
+        signal(SIGUSR1, RoutingSignal);
         // EOF/байт родителя останавливает запись даже при аварийном выходе Python.
         std::thread([] { getchar(); stopped.store(true); }).detach();
         fwrite("UCKPCM1\n", 1, 8, stdout); fflush(stdout);
@@ -332,13 +386,27 @@ static int Audio(NSString *executable) {
         }
         ObserveInput(input, blackhole, "after-engine-start");
         Stage(47, "select-aggregate-output");
-        SetOutput(aggregate);
+        if (observeRouting) SetOutput(aggregate);
         ObserveInput(input, blackhole, "after-output-selection");
+        double lastObservation = 0;
         while (!stopped.load()) {
             [NSThread sleepForTimeInterval:0.05];
-            std::lock_guard<std::mutex> lock(outputLock);
+            double now = NSProcessInfo.processInfo.systemUptime;
+            uint64_t observedCallbacks;
+            double callbackAge;
+            {
+                std::lock_guard<std::mutex> lock(outputLock);
+                if (bad) { result = badCode; break; }
+                observedCallbacks = tapCallbacks; callbackAge = now - lastCallback;
+            }
+            bool requested = wavCheckpoint != 0;
+            if (requested) wavCheckpoint = 0;
+            if (requested || now - lastObservation >= 1.0) {
+                ObserveRouting(engine, aggregate, blackhole, observedCallbacks, callbackAge,
+                    changeCounter->load(), requested);
+                lastObservation = now;
+            }
             // Сохранён прежний порядок и короткое замыкание четырёх проверок.
-            if (bad) { result = badCode; break; }
             Stage(48, "check-restore-guard");
             if (!guard.running) { result = Diagnostic(48, "RESTORE_GUARD_EXITED: процесс восстановления завершился во время захвата"); break; }
             Stage(49, "check-default-output");
@@ -347,6 +415,7 @@ static int Audio(NSString *executable) {
             if (BlackHole() != blackhole) { result = Diagnostic(50, "BLACKHOLE_CHANGED: устройство исчезло или изменилось"); break; }
         }
         Stage(51, "stop-audio-engine");
+        ObserveInput(input, blackhole, "before-engine-stop");
         [engine stop];
         Stage(52, "remove-input-tap");
         [input removeTapOnBus:0]; tapped = false;
@@ -355,7 +424,8 @@ static int Audio(NSString *executable) {
     } @catch (id exception) { result = ExceptionDiagnostic(exception); }
       @catch (...) { result = Diagnostic(62, "AUDIO_UNKNOWN_EXCEPTION: неизвестное исключение аудиозахвата"); }
     @finally {
-        ObserveInput(engine.inputNode, blackhole, "before-engine-stop");
+        ObserveInput(engine.inputNode, blackhole, "before-cleanup-stop");
+        if (configurationObserver) [NSNotificationCenter.defaultCenter removeObserver:configurationObserver];
         Stage(53, "cleanup-stop-engine");
         [engine stop];
         Stage(54, "cleanup-remove-tap");
@@ -397,8 +467,9 @@ int main(int argc, const char *argv[]) {
                 JSON(state);
                 return Diagnostic(0, "STATUS_OK: состояние помощника записано");
             }
-            if ([command isEqual:@"audio"] && argc == 3 && !strcmp(argv[2], "--consent-computer-output")) {
-                return Audio(NSBundle.mainBundle.executablePath ?: @(argv[0]));
+            if ([command isEqual:@"audio"] && (argc == 3 || (argc == 4 && !strcmp(argv[3], "--observe-routing")))
+                && !strcmp(argv[2], "--consent-computer-output")) {
+                return Audio(NSBundle.mainBundle.executablePath ?: @(argv[0]), argc == 4);
             }
             return Diagnostic(11, "COMMAND_INVALID: неизвестная команда или отсутствует согласие на звук");
         } @catch (id exception) { return ExceptionDiagnostic(exception); }

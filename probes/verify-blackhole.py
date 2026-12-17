@@ -10,6 +10,7 @@ import math
 import os
 import platform
 import selectors
+import signal
 import struct
 import subprocess
 import sys
@@ -253,7 +254,30 @@ def verify_runtime_input(runtime, pid, machine, stderr_path):
     return result
 
 
-def main(app, fixture, output):
+
+def live_routing_rows(path, pid):
+    rows = []
+    for line in path.read_text(encoding='utf-8').splitlines():
+        row = json.loads(line)
+        if row.get('role') == 'audio' and row.get('pid') == pid and row.get('stage') == 'live-routing':
+            assert row.get('code') == 0 and isinstance(row.get('details'), dict)
+            rows.append(row['details'])
+    return rows
+
+
+def verify_live_routing(rows, expected_route):
+    wav = [r for r in rows if r.get('trigger') == 'wav-checkpoint']
+    assert wav, 'Нет живого замера устройств во время WAV'
+    for r in wav:
+        assert r.get('engine_running') is True, 'Аудиодвижок остановлен во время WAV'
+        for unit in ['input_unit', 'output_unit']:
+            actual = r.get(unit, {})
+            assert actual.get('readback_osstatus') == 0 and actual.get('device', {}).get('uid') == BLACKHOLE_UID, 'Узел движка ушёл с BlackHole во время WAV'
+        assert r.get('system_output', {}).get('uid') == expected_route, 'WAV проигрывается не в штатный маршрут'
+        assert BLACKHOLE_UID in r.get('system_output', {}).get('subdevice_uids', []), 'В маршруте WAV отсутствует BlackHole'
+    return {'status': 'PASS', 'wav_checkpoints': len(wav), 'expected_output_uid': expected_route}
+
+def main(app, fixture, output, routing_mode=None):
     output.mkdir(parents=True, exist_ok=True)
     helper = app / 'Contents/MacOS/_internal/macos/uchenik-mac-legacy'
     core = app / 'Contents/MacOS/uchenik-core'
@@ -273,6 +297,8 @@ def main(app, fixture, output):
     stop_sent = False
     command_index = 0
     helper_args = [helper, 'audio', '--consent-computer-output']
+    if routing_mode == 'observe': helper_args.append('--observe-routing')
+    report['routing_mode'] = routing_mode or 'default'
     journal = HelperJournal(output, helper_args)
 
     def event(name, **data):
@@ -440,12 +466,18 @@ def main(app, fixture, output):
         played_at = time.monotonic()
         player = launch(['/usr/bin/afplay', output / 'padded-fixture.wav'], 'application-player')
         event('playback_start', packets=packets.count, samples=samples_at_play, output_uid=stable_uid)
+        if routing_mode:
+            child.send_signal(signal.SIGUSR1)
+            event('wav-routing-checkpoint', helper_pid=child.pid)
         limit = played_at + duration + 15
         last_route_check = played_at
         while time.monotonic() < limit:
             pump(.05)
             assert child.poll() is None, 'Аудиопомощник завершился во время пробы'
             if time.monotonic() - last_route_check > 1:
+                if routing_mode and player.poll() is None:
+                    child.send_signal(signal.SIGUSR1)
+                    event('wav-routing-checkpoint', helper_pid=child.pid)
                 observed = status()
                 event('route-during-playback', uid=observed['default_output_uid'])
                 assert observed['default_output_uid'] == stable_uid, 'Системный выход изменился во время пробы'
@@ -459,6 +491,9 @@ def main(app, fixture, output):
             raise AssertionError('Не завершены WAV и хвостовая тишина')
         finish_recorder(recorder, 'application-route')
         report['after_playback'] = observe(child.pid)
+        if routing_mode == 'pinned':
+            report['live_routing_verification'] = verify_live_routing(
+                live_routing_rows(output / 'helper.stderr', child.pid), stable_uid)
         report['stage'] = 'stop-and-drain'
         stop_sent = True
         journal.parent_action('normal-stop-stdin', child)
@@ -547,6 +582,9 @@ def main(app, fixture, output):
             except Exception as exc: cleanup_error('log-close', exc)
         journal.finish(child, packets, report.get('failure'), report['stage'])
         report['helper_diagnostics'] = journal.data
+        if routing_mode and child is not None:
+            try: report['live_routing'] = live_routing_rows(output / 'helper.stderr', child.pid)
+            except Exception as exc: cleanup_error('live-routing-read', exc)
         if journal.errors: report['journal_errors'] = journal.errors
         if (not report['route_restored'] or report.get('cleanup_errors') or report.get('evidence_errors')
                 or journal.errors): report['status'] = 'FAIL'
@@ -556,4 +594,8 @@ def main(app, fixture, output):
 
 
 if __name__ == '__main__':
-    main(*(Path(v).resolve() for v in sys.argv[1:4]))
+    assert len(sys.argv) in (4, 5)
+    option = sys.argv[4] if len(sys.argv) == 5 else None
+    assert option in (None, '--observe-routing', '--live-routing')
+    main(*(Path(v).resolve() for v in sys.argv[1:4]),
+         routing_mode='observe' if option == '--observe-routing' else 'pinned' if option else None)
